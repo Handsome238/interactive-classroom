@@ -57,6 +57,8 @@ jobs:
       - name: Start two instances
         run: docker compose -f compose.yml -f compose.dev.yml up -d --build --wait --wait-timeout 240
       - run: python3 tools/smoke-auth.py
+      - name: Classroom and membership across two instances
+        run: python3 tools/smoke-classroom.py
       - name: Show failure logs
         if: failure()
         run: docker compose logs --tail 100
