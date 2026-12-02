@@ -12,7 +12,8 @@ public class RoomAccess {
         String owner=owner(roomId);if(!owner.equals(user.userId()) || !user.role().equals("TEACHER")) throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     public void requireMember(UUID roomId,SessionUser user,boolean allowLeft) {
-        if(owner(roomId).equals(user.userId())) return;
+        if(owner(roomId).equals(user.userId()) && user.role().equals("TEACHER")) return;
+        if(!user.role().equals("STUDENT")) throw new BusinessException(ErrorCode.FORBIDDEN);
         var states=jdbc.query("SELECT state FROM membership WHERE room_id=? AND user_id=?",(r,n)->r.getString(1),roomId.toString(),user.userId());
         if(states.isEmpty() || states.get(0).equals("KICKED") || (!allowLeft && !states.get(0).equals("JOINED"))) throw new BusinessException(ErrorCode.FORBIDDEN);
     }

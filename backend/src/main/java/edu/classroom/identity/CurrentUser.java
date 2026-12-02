@@ -12,4 +12,7 @@ public class CurrentUser {
     public SessionUser teacher() {
         var user=require(); if(!user.role().equals("TEACHER")) throw new BusinessException(ErrorCode.FORBIDDEN); return user;
     }
+    public SessionUser student() {
+        var user=require(); if(!user.role().equals("STUDENT")) throw new BusinessException(ErrorCode.FORBIDDEN); return user;
+    }
 }

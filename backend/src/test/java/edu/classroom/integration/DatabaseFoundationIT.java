@@ -14,21 +14,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.*;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.containers.MySQLContainer;
-import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.utility.DockerImageName;
 import static org.assertj.core.api.Assertions.*;
 
-/** integration profile 必须具备 Docker；不静默跳过数据库约束验证。 */
-@SpringBootTest @ActiveProfiles("test") @Testcontainers
-class DatabaseFoundationIT {
+/** 真实 MySQL 外键、行锁和事务验证。 */
+@SpringBootTest @ActiveProfiles("test")
+class DatabaseFoundationIT extends MySqlIntegrationSupport {
     // Testcontainers 1.x 的仓库名解析不支持 tag 与 digest 同时出现；保留同一摘要即可固定镜像。
-    static final DockerImageName MYSQL_IMAGE=DockerImageName.parse("mysql@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00");
-    @Container static MySQLContainer<?> mysql=new MySQLContainer<>(MYSQL_IMAGE);
-    @DynamicPropertySource static void database(DynamicPropertyRegistry p) {
-        p.add("spring.datasource.url",mysql::getJdbcUrl);p.add("spring.datasource.username",mysql::getUsername);p.add("spring.datasource.password",mysql::getPassword);
-        p.add("spring.flyway.enabled",()->true);p.add("spring.sql.init.mode",()->"never");p.add("spring.session.jdbc.initialize-schema",()->"never");
-    }
+    static final DockerImageName MYSQL_IMAGE = MySqlIntegrationSupport.MYSQL_IMAGE;
     @Autowired JdbcTemplate jdbc;
     @Autowired ClassroomWriter writer;
     @Autowired EventAppender events;

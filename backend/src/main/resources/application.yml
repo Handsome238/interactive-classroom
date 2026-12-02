@@ -21,6 +21,7 @@ spring:
   jackson:
     deserialization:
       fail-on-unknown-properties: true
+      accept-float-as-int: false
     time-zone: UTC
   data:
     redis:
