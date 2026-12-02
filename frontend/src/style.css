@@ -1,0 +1,24 @@
+:root { font-family: "Microsoft YaHei", system-ui, sans-serif; color: #192f38; background: #f4f6f5; font-synthesis: none; line-height: 1.6; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, p { margin-top: 0; }
+h1 { font-size: clamp(2rem, 4vw, 3.4rem); line-height: 1.3; letter-spacing: -.03em; }
+.login-shell { max-width: 1140px; min-height: 100vh; margin: auto; display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; gap: 80px; padding: 48px; }
+.wordmark { display: block; font-weight: 700; color: #246454; margin-bottom: 40px; }
+.intro p { max-width: 380px; color: #4a6269; }
+.login-panel { padding: 40px; border: 1px solid #d8e0dc; background: #fff; border-radius: 12px; }
+h2 { font-size: 1.6rem; margin-bottom: 8px; }
+.muted { color: #53676d; font-size: .9rem; }
+label { display: block; font-weight: 600; margin: 24px 0 8px; }
+input { display: block; width: 100%; border: 1px solid #9caca6; border-radius: 6px; padding: 12px; font: inherit; }
+button { background: #246454; color: #fff; border: 1px solid #246454; border-radius: 6px; padding: 11px 20px; font: inherit; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+form button { width: 100%; margin-top: 28px; }
+input:focus-visible, button:focus-visible { outline: 3px solid #92beac; outline-offset: 3px; }
+.error { color: #a32729; margin-top: 12px; }
+.workspace { max-width: 1140px; margin: auto; padding: 32px; }
+header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #d8e0dc; padding-bottom: 20px; }
+header .wordmark { margin: 0; }
+.secondary { margin-left: 20px; background: transparent; color: #246454; padding: 6px 16px; }
+.workspace section { padding-top: 64px; }
+@media (max-width: 760px) { .login-shell { grid-template-columns: 1fr; gap: 30px; padding: 24px; } .login-panel { padding: 24px; } .wordmark { margin-bottom: 24px; } }

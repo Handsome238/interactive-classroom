@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS app_user (
+  user_id VARCHAR(36) PRIMARY KEY,
+  username VARCHAR(64) NOT NULL UNIQUE,
+  display_name VARCHAR(50) NOT NULL,
+  role VARCHAR(16) NOT NULL,
+  password_hash VARCHAR(100) NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE
+);

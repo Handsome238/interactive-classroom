@@ -1,0 +1,32 @@
+{
+  "name": "interactive-classroom-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.13.0 <25"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vue-tsc -b && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "typecheck": "vue-tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "api:generate": "openapi-typescript ../docs/spec/openapi.json -o src/shared/api/generated.ts",
+    "api:check": "node ../tools/check-generated.mjs"
+  },
+  "dependencies": {
+    "vue": "3.5.46",
+    "vue-router": "4.6.3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.1.1",
+    "vite": "8.4.1",
+    "typescript": "5.9.3",
+    "vue-tsc": "3.3.14",
+    "vitest": "4.0.18",
+    "openapi-typescript": "7.13.0",
+    "@types/node": "24.10.1"
+  }
+}

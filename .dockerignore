@@ -1,0 +1,11 @@
+.git
+.document-build
+交付文档
+.env
+.env.*
+**/node_modules
+**/target
+**/dist
+**/*.log
+artifacts
+infra/certs

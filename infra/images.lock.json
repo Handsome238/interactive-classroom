@@ -1,0 +1,47 @@
+{
+  "MYSQL_IMAGE": {
+    "image": "mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00",
+    "source": "https://hub.docker.com/_/mysql",
+    "resolvedOn": "2026-12-02"
+  },
+  "REDIS_IMAGE": {
+    "image": "redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe",
+    "source": "https://hub.docker.com/_/redis",
+    "resolvedOn": "2026-12-02"
+  },
+  "RABBITMQ_IMAGE": {
+    "image": "rabbitmq:4-management-alpine@sha256:e5912b7339fb6562df504f7c3f82da41848890eb587f349980a3576a57c79f44",
+    "source": "https://hub.docker.com/_/rabbitmq",
+    "resolvedOn": "2026-12-02"
+  },
+  "NGINX_IMAGE": {
+    "image": "nginx:stable-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3",
+    "source": "https://hub.docker.com/_/nginx",
+    "resolvedOn": "2026-12-02"
+  },
+  "NODE_IMAGE": {
+    "image": "node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c",
+    "source": "https://hub.docker.com/_/node",
+    "resolvedOn": "2026-12-02"
+  },
+  "JAVA_IMAGE": {
+    "image": "eclipse-temurin:17-jre-alpine@sha256:2b4113ae80e31f103b284dd3bc3e008add670cf8555417b5b289fa1128f2f0a3",
+    "source": "https://hub.docker.com/_/eclipse-temurin",
+    "resolvedOn": "2026-12-02"
+  },
+  "MAVEN_IMAGE": {
+    "image": "maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584",
+    "source": "https://hub.docker.com/_/maven",
+    "resolvedOn": "2026-12-02"
+  },
+  "TURN_IMAGE": {
+    "image": "coturn/coturn:latest@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f",
+    "source": "https://hub.docker.com/r/coturn/coturn",
+    "resolvedOn": "2026-12-02"
+  },
+  "OPENSSL_IMAGE": {
+    "image": "alpine/openssl:latest@sha256:b5d60ce9b9a318fa4efda9b0cd2111fa1e536342072885e8e2ce37c40f653ed9",
+    "source": "https://hub.docker.com/r/alpine/openssl",
+    "resolvedOn": "2026-12-02"
+  }
+}

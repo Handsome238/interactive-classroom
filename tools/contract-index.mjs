@@ -1,0 +1,50 @@
+import { readFileSync } from 'node:fs'
+export const specUrl = new URL('../docs/spec/openapi.json', import.meta.url)
+export const statusUrl = new URL('../docs/api-status.json', import.meta.url)
+export const indexUrl = new URL('../docs/module-handoffs.md', import.meta.url)
+export function renderIndex() {
+  const spec = JSON.parse(readFileSync(specUrl, 'utf8'))
+  const statuses = JSON.parse(readFileSync(statusUrl, 'utf8'))
+  const byId = new Map(statuses.map(value => [value.id, value]))
+  const rows = []
+  for (const [path, methods] of Object.entries(spec.paths)) {
+    for (const [method, operation] of Object.entries(methods)) {
+      const item = byId.get(operation.operationId)
+      if (!item) throw new Error('缺少负责人：' + operation.operationId)
+      rows.push(`| ${operation.operationId.replace('_', '-')} | ${method.toUpperCase()} \`${path}\` | ${operation.summary} | ${item.owner} | ${item.status} |`)
+    }
+  }
+  return `# 模块交接与接口状态
+
+本表由 OpenAPI 与 \`docs/api-status.json\` 生成。更新状态后执行 \`node tools/sync-contract-index.mjs\`。接口前缀统一为 \`/api/v1\`。
+
+## 已建立的交接点
+
+- A 已交付登录、共享会话、安全与事务基础。A 接着实现课堂创建、加入、生命周期与成员管理；不能把基础表存在当成业务已完成。
+- B 复用课堂写锁和幂等组件，先完成题目不可变版本，再接轮次、资格冻结、作答和统计。
+- C 接管 Outbox 发布器、WebSocket 和消息补齐。交换机/队列已声明；还需接入权限投影、限流、会话撤销和定期上界核对。
+- D 在 \`interaction\` 完成举手与互动状态机；媒体超时继续原 callId 的文字互动，RTC 信令与 C 对接。
+- E/F 已有可运行的登录页面、角色路由、共享请求层和类型；继续完成各业务工作区。
+- G 提供知识点、诊断、配对比较和快照/回放；与 A 合作完成一致性快照 API-22。
+- H 已有 Compose、健康探针、镜像锁和 CI 框架；继续实现真实指标、压测和故障证据。
+
+四个身份端点已实现 HTTP 基础行为。登录限流及 WebSocket 上的退出/到期撤销由 C 继续集成；完整系统联调通过后再将状态改为“验收通过”。
+
+## HTTP 接口
+
+| 编号 | 方法与路径 | 用途 | 负责人 | 当前状态 |
+|---|---|---|---|---|
+${rows.join('\n')}
+
+## 跨成员完成条件
+
+1. A/B/C：业务、幂等结果、事件与 Outbox 同事务；失败回滚不留下事件序号。
+2. A/D：结束课堂、离开、移出必须清理当前轮次/等待项/活动互动，并依规则追加对应事件。
+3. B/E/F：首次正式答案生效，超时待确认使用原键查询与重试，教师统计能核对已提交序号。
+4. C/F：空可见事件也推进扫描上界；有缺口则补齐；完整处理批次后再 ack。
+5. C/D：信令来源与接收者由后端授权，过期协商丢弃；音频不进入事件日志。
+6. B/G/E：诊断只用已公布轮次，未答不算错，二次测验按共同作答学生配对。
+7. G/E/F：历史公布前看不到标准答案；回放重建结果与同序号快照一致。
+8. H/全组：基础检查、MySQL 集成、双实例联调通过后，按计划书收集性能与恢复证据。
+`
+}

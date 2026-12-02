@@ -1,0 +1,25 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:classroom;MODE=MySQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ''
+  flyway:
+    enabled: false
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:test-users.sql
+  session:
+    jdbc:
+      initialize-schema: always
+  data:
+    redis:
+      password: test-only-redis-password
+  rabbitmq:
+    password: test-only-rabbit-password
+app:
+  allowed-origins: https://localhost:8443
+  management:
+    password: test-only-management-password
+  seed:
+    enabled: false

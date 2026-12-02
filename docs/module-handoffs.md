@@ -1,0 +1,78 @@
+# 模块交接与接口状态
+
+本表由 OpenAPI 与 `docs/api-status.json` 生成。更新状态后执行 `node tools/sync-contract-index.mjs`。接口前缀统一为 `/api/v1`。
+
+## 已建立的交接点
+
+- A 已交付登录、共享会话、安全与事务基础。A 接着实现课堂创建、加入、生命周期与成员管理；不能把基础表存在当成业务已完成。
+- B 复用课堂写锁和幂等组件，先完成题目不可变版本，再接轮次、资格冻结、作答和统计。
+- C 接管 Outbox 发布器、WebSocket 和消息补齐。交换机/队列已声明；还需接入权限投影、限流、会话撤销和定期上界核对。
+- D 在 `interaction` 完成举手与互动状态机；媒体超时继续原 callId 的文字互动，RTC 信令与 C 对接。
+- E/F 已有可运行的登录页面、角色路由、共享请求层和类型；继续完成各业务工作区。
+- G 提供知识点、诊断、配对比较和快照/回放；与 A 合作完成一致性快照 API-22。
+- H 已有 Compose、健康探针、镜像锁和 CI 框架；继续实现真实指标、压测和故障证据。
+
+四个身份端点已实现 HTTP 基础行为。登录限流及 WebSocket 上的退出/到期撤销由 C 继续集成；完整系统联调通过后再将状态改为“验收通过”。
+
+## HTTP 接口
+
+| 编号 | 方法与路径 | 用途 | 负责人 | 当前状态 |
+|---|---|---|---|---|
+| API-01 | GET `/auth/csrf` | 获取CSRF令牌 | A | 基础已实现 |
+| API-02 | POST `/auth/login` | 登录 | A | 基础已实现 |
+| API-03 | POST `/auth/logout` | 退出登录 | A | 基础已实现 |
+| API-04 | GET `/auth/me` | 读取当前身份 | A | 基础已实现 |
+| API-05 | GET `/knowledge-points` | 列出知识点 | G | 待实现 |
+| API-06 | POST `/knowledge-points` | 创建知识点 | G | 待实现 |
+| API-07 | GET `/questions` | 查询题库 | B | 待实现 |
+| API-08 | POST `/questions` | 创建题目 | B | 待实现 |
+| API-09 | GET `/questions/{questionId}` | 读取题目版本 | B | 待实现 |
+| API-10 | PUT `/questions/{questionId}` | 修订题目 | B | 待实现 |
+| API-11 | POST `/questions/{questionId}/archive` | 归档题目 | B | 待实现 |
+| API-12 | POST `/rooms` | 创建课堂 | A | 待实现 |
+| API-13 | GET `/rooms` | 列出自己的课堂 | A | 待实现 |
+| API-14 | GET `/rooms/{roomId}` | 读取课堂 | A | 待实现 |
+| API-15 | PATCH `/rooms/{roomId}` | 修改课堂信息 | A | 待实现 |
+| API-16 | POST `/rooms/{roomId}/start` | 开始课堂 | A | 待实现 |
+| API-17 | POST `/rooms/{roomId}/end` | 结束课堂 | A | 待实现 |
+| API-18 | POST `/memberships` | 凭加入码进入课堂 | A | 待实现 |
+| API-19 | GET `/rooms/{roomId}/members` | 查看成员名单 | A | 待实现 |
+| API-20 | POST `/rooms/{roomId}/leave` | 主动离开课堂 | A | 待实现 |
+| API-21 | POST `/rooms/{roomId}/members/{userId}/kick` | 移出学生 | A | 待实现 |
+| API-22 | GET `/rooms/{roomId}/snapshot` | 读取可恢复课堂快照 | A/G | 待实现 |
+| API-23 | POST `/rooms/{roomId}/rounds` | 创建答题轮次 | B | 待实现 |
+| API-24 | GET `/rooms/{roomId}/rounds` | 列出轮次 | B | 待实现 |
+| API-25 | GET `/rooms/{roomId}/rounds/{roundId}` | 读取个人轮次视图 | B | 待实现 |
+| API-26 | POST `/rooms/{roomId}/rounds/{roundId}/open` | 发布题目 | B | 待实现 |
+| API-27 | POST `/rooms/{roomId}/rounds/{roundId}/close` | 提前截止 | B | 待实现 |
+| API-28 | POST `/rooms/{roomId}/rounds/{roundId}/reveal` | 公布答案 | B | 待实现 |
+| API-29 | POST `/rooms/{roomId}/rounds/{roundId}/answers` | 提交正式答案 | B | 待实现 |
+| API-32 | GET `/rooms/{roomId}/rounds/{roundId}/answers` | 查看作答明细 | B | 待实现 |
+| API-30 | GET `/rooms/{roomId}/rounds/{roundId}/answers/me` | 查询自己的作答 | B | 待实现 |
+| API-31 | GET `/rooms/{roomId}/rounds/{roundId}/statistics` | 读取统计 | B | 待实现 |
+| API-33 | POST `/rooms/{roomId}/hands` | 举手 | D | 待实现 |
+| API-35 | GET `/rooms/{roomId}/hands` | 读取举手队列 | D | 待实现 |
+| API-34 | DELETE `/rooms/{roomId}/hands/me` | 取消举手 | D | 待实现 |
+| API-36 | POST `/rooms/{roomId}/calls` | 邀请学生连麦 | D | 待实现 |
+| API-37 | GET `/rooms/{roomId}/calls/current` | 读取当前通话 | D | 待实现 |
+| API-38 | PATCH `/rooms/{roomId}/calls/{callId}` | 接受拒绝或结束连麦 | D | 待实现 |
+| API-39 | GET `/rooms/{roomId}/calls/{callId}/rtc-config` | 获取短期媒体连接配置 | D | 待实现 |
+| API-40 | POST `/rooms/{roomId}/calls/{callId}/messages` | 发送连麦文字 | D | 待实现 |
+| API-41 | GET `/rooms/{roomId}/events` | 按游标补齐课堂事件 | C | 待实现 |
+| API-42 | GET `/rooms/{roomId}/replay` | 打开课堂回放 | G | 待实现 |
+| API-43 | GET `/rooms/{roomId}/replay/snapshot` | 定位回放快照 | G | 待实现 |
+| API-44 | GET `/rooms/{roomId}/diagnostics` | 读取知识点诊断 | G | 待实现 |
+| API-45 | GET `/rooms/{roomId}/rounds/{roundId}/comparison` | 读取二次测验比较 | G | 待实现 |
+| API-46 | GET `/rooms/{roomId}/observability` | 读取课堂演示看板 | H | 待实现 |
+| API-47 | POST `/rooms/{roomId}/telemetry` | 上报端到端观测样本 | H | 待实现 |
+
+## 跨成员完成条件
+
+1. A/B/C：业务、幂等结果、事件与 Outbox 同事务；失败回滚不留下事件序号。
+2. A/D：结束课堂、离开、移出必须清理当前轮次/等待项/活动互动，并依规则追加对应事件。
+3. B/E/F：首次正式答案生效，超时待确认使用原键查询与重试，教师统计能核对已提交序号。
+4. C/F：空可见事件也推进扫描上界；有缺口则补齐；完整处理批次后再 ack。
+5. C/D：信令来源与接收者由后端授权，过期协商丢弃；音频不进入事件日志。
+6. B/G/E：诊断只用已公布轮次，未答不算错，二次测验按共同作答学生配对。
+7. G/E/F：历史公布前看不到标准答案；回放重建结果与同序号快照一致。
+8. H/全组：基础检查、MySQL 集成、双实例联调通过后，按计划书收集性能与恢复证据。

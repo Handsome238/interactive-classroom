@@ -1,0 +1,134 @@
+name: ${COMPOSE_PROJECT_NAME:-interactive-classroom}
+x-app: &app
+  image: interactive-classroom-backend:local
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  init: true
+  restart: unless-stopped
+  environment: &app-env
+    DB_URL: jdbc:mysql://mysql:3306/classroom?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    DB_USER: ${DB_USER:?Run node tools/init-env.mjs}
+    DB_PASSWORD: ${DB_PASSWORD:?Required}
+    REDIS_HOST: redis
+    REDIS_PASSWORD: ${REDIS_PASSWORD:?Required}
+    RABBITMQ_HOST: rabbitmq
+    RABBITMQ_USER: ${RABBITMQ_USER:?Required}
+    RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Required}
+    MANAGEMENT_USER: ${MANAGEMENT_USER:?Required}
+    MANAGEMENT_PASSWORD: ${MANAGEMENT_PASSWORD:?Required}
+    APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:?Required}
+    APP_COOKIE_SECURE: ${APP_COOKIE_SECURE:-true}
+    SEED_ENABLED: ${SEED_ENABLED:-false}
+    SEED_TEACHER_PASSWORD: ${SEED_TEACHER_PASSWORD:-}
+    SEED_STUDENT_PASSWORD: ${SEED_STUDENT_PASSWORD:-}
+  depends_on:
+    mysql: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+  healthcheck:
+    test: [CMD-SHELL, 'wget -q -O /dev/null --header="Authorization: Basic $$(printf "%s:%s" "$$MANAGEMENT_USER" "$$MANAGEMENT_PASSWORD" | base64 | tr -d "\n")" http://127.0.0.1:8081/actuator/health/readiness']
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 60s
+  networks: [classroom]
+services:
+  mysql:
+    image: mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
+    restart: unless-stopped
+    command: [--innodb-flush-log-at-trx-commit=1, --sync-binlog=1, --default-time-zone=+00:00]
+    environment:
+      MYSQL_DATABASE: classroom
+      MYSQL_USER: ${DB_USER:?Required}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Required}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Required}
+    volumes: [mysql-data:/var/lib/mysql]
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h 127.0.0.1 -u "$$MYSQL_USER" classroom -e "SELECT 1" >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [classroom]
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Required}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Required}
+    command: [/bin/sh, -c, 'exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly no']
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [classroom]
+  rabbitmq:
+    image: rabbitmq:4-management-alpine@sha256:e5912b7339fb6562df504f7c3f82da41848890eb587f349980a3576a57c79f44
+    restart: unless-stopped
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Required}
+    volumes: [rabbitmq-data:/var/lib/rabbitmq]
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks: [classroom]
+  app-a:
+    <<: *app
+    environment:
+      <<: *app-env
+      INSTANCE_ID: app-a
+    ports: [127.0.0.1:18091:8081]
+  app-b:
+    <<: *app
+    environment:
+      <<: *app-env
+      INSTANCE_ID: app-b
+    ports: [127.0.0.1:18092:8081]
+  cert-init:
+    image: alpine/openssl:latest@sha256:b5d60ce9b9a318fa4efda9b0cd2111fa1e536342072885e8e2ce37c40f653ed9
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        if [ ! -s /certs/localhost.key ]; then
+          openssl req -x509 -newkey rsa:3072 -nodes -days 365 -keyout /certs/localhost.key -out /certs/localhost.crt -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1
+          chmod 600 /certs/localhost.key
+        fi
+    volumes: [tls-certs:/certs]
+    networks: [classroom]
+  web:
+    image: interactive-classroom-web:local
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    ports: ["${HTTPS_PORT:-8443}:443"]
+    volumes: [tls-certs:/etc/nginx/certs:ro]
+    depends_on:
+      app-a: { condition: service_healthy }
+      app-b: { condition: service_healthy }
+      cert-init: { condition: service_completed_successfully }
+    networks: [classroom]
+  turn:
+    image: coturn/coturn:latest@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+    profiles: [media]
+    restart: unless-stopped
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - 'exec turnserver --no-cli --no-tls --no-dtls --fingerprint --use-auth-secret --static-auth-secret="$$TURN_SECRET" --realm="$$TURN_REALM" --external-ip="$$TURN_EXTERNAL_IP" --listening-port=3478 --min-port=49160 --max-port=49200 --no-multicast-peers --log-file=stdout'
+    environment:
+      TURN_SECRET: ${TURN_SECRET:?Required}
+      TURN_REALM: ${TURN_REALM:-localhost}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-127.0.0.1}
+    ports: [3478:3478/tcp, 3478:3478/udp, 49160-49200:49160-49200/udp]
+    networks: [classroom]
+networks:
+  classroom:
+volumes:
+  mysql-data:
+  rabbitmq-data:
+  tls-certs:
