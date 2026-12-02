@@ -3,6 +3,7 @@ package edu.classroom.integration;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import edu.classroom.classroom.RoomService;
+import edu.classroom.classroom.RoomPresence;
 import edu.classroom.identity.SessionUser;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +14,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.*;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -29,6 +31,7 @@ public abstract class ClassroomIntegrationSupport extends MySqlIntegrationSuppor
     @Autowired protected JdbcTemplate jdbc;
     @Autowired protected RoomService rooms;
     @Autowired protected PlatformTransactionManager transactions;
+    @MockitoBean protected RoomPresence presence;
     protected SessionUser teacher, otherTeacher, student, otherStudent;
 
     @BeforeEach void users() {
@@ -50,7 +53,10 @@ public abstract class ClassroomIntegrationSupport extends MySqlIntegrationSuppor
         var request = request(method, "/api/v1" + path).with(as(user)).with(csrf().asHeader());
         if (key != null) request.header("Idempotency-Key", key);
         if (body != null) request.contentType("application/json").content(mapper.writeValueAsBytes(body));
-        return mvc.perform(request);
+        return mvc.perform(request).andDo(result -> {
+            if (result.getResponse().getStatus() == 500 && result.getResolvedException() != null)
+                throw new AssertionError("Unexpected HTTP 500", result.getResolvedException());
+        });
     }
 
     protected JsonNode data(ResultActions result) throws Exception { return mapper.readTree(result.andReturn().getResponse().getContentAsByteArray()).get("data"); }

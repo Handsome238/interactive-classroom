@@ -2,6 +2,7 @@ package edu.classroom.shared.idempotency;
 import com.fasterxml.jackson.databind.*;
 import edu.classroom.shared.api.*;
 import java.util.UUID;
+import java.util.Optional;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -11,6 +12,16 @@ public class IdempotencyExecutor {
     public record Result(JsonNode data,boolean replayed) {}
     private final JdbcTemplate jdbc;private final ObjectMapper mapper;
     public IdempotencyExecutor(JdbcTemplate jdbc,ObjectMapper mapper) { this.jdbc=jdbc;this.mapper=mapper; }
+    /** 用于加入码等可复用定位符：先找原操作目标，再锁目标并重新鉴权，最后调用 execute；不能直接返回此值。 */
+    @Transactional(propagation=Propagation.MANDATORY)
+    public Optional<JsonNode> findCompleted(UUID userId,String method,String path,UUID key) {
+        var values=jdbc.query("SELECT response_json FROM idempotency_record WHERE user_id=? AND http_method=? AND resource_path=? AND idempotency_key=? AND expires_at>CURRENT_TIMESTAMP(3) AND response_json IS NOT NULL",
+            (r,n)->r.getString(1),userId.toString(),method,path,key.toString());
+        return values.stream().findFirst().map(value->{
+            try { return mapper.readTree(value); }
+            catch(com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException(e); }
+        });
+    }
     /** 权限检查、课堂写锁必须在调用前完成；非课堂创建可直接使用，键记录随后参与同一事务。 */
     @Transactional(propagation=Propagation.MANDATORY)
     public Result execute(UUID userId,String method,String path,UUID key,JsonNode canonicalInput,Supplier<?> action) {
