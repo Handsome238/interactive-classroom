@@ -6,7 +6,7 @@
 
 `shared` 只容纳全组稳定使用的基础能力。`infrastructure` 维护安全、消息和运行配置。模块内部按需要添加 `api`（控制器与 DTO）、`application`（事务与用例）、`domain`（规则）、`persistence`（查询）子包，不为每个类制造额外抽象层。跨模块调用通过公开应用服务；不要直接修改另一模块的表。
 
-当前骨架只注册四个真实身份端点。其他接口在业务实现时注册，接口清单由 OpenAPI 生成。不会通过通配控制器为尚未实现的路径返回成功。
+当前已注册四个身份端点与十一项课堂、成员和当前快照端点（API-01～04、API-12～22）。其余接口由各负责人继续注册，状态清单由 OpenAPI 生成。A 的实现与可复用入口见 [交接说明](a-member-handoff.md)。
 
 ## A 已提供的公共基础
 
@@ -24,7 +24,7 @@
 ## 写操作的固定顺序
 
 1. 控制器校验 DTO 与路径 UUID，从会话取得用户；取得 `Idempotency-Key`，不从请求体取得身份。
-2. 进行权限初查，进入应用服务事务。
+2. 进入应用服务写事务，显式使用 `Isolation.READ_COMMITTED`，进行权限初查。这样即使初查后等待了课堂锁，锁后的普通查询也会读取最新已提交状态。
 3. 调用 `ClassroomWriter.lock(roomId)`。业务状态、成员资格、题目与截止的决定性校验都在锁后完成。
 4. 在执行幂等回调前确认当前权限仍有效。已经撤销权限的人不能凭旧幂等键读取原结果。
 5. `IdempotencyExecutor.execute(...)` 处理原成功结果与同键冲突。回调内写业务数据，调用 `EventAppender.append(...)`；幂等结果和事件随业务一起提交。
@@ -33,6 +33,12 @@
 课堂创建尚无协调行：A 先在创建事务中执行幂等逻辑，再创建 `classroom`、`classroom_writer(last_seq=0)` 和原始 `room_snapshot(through_seq=0)`，一并提交。初始快照必须保存当时内容，不能在回放时读取已修改的当前课堂代替。
 
 相同键但字段顺序不同应被认作相同输入。`CanonicalJson` 对对象键排序、对数值进行规范化，保留有序数组；B 对答案选项先校验不得重复，再按集合排序。不要把所有数组都排序，例如选项展示顺序是有意义的。
+
+`RoomService`、`MembershipService`、`RoomLifecycleService` 已落实以上顺序。课堂 version 只在修改、开课、结课时递增，成员变化只追加 roomSeq。加入请求先尝试定位原幂等结果的课堂，并在最终重放前再次校验其成员权限，覆盖加入码复用和另一实例刚提交成功结果的竞态。
+
+结课通过 `answer.RoundClosure.closeForRoomEnd` 关闭 OPEN 轮次，通过 `interaction.InteractionCleanup.forRoom` 取消等待举手、结束活动通话、将关联 SELECTED 项设为 DONE，最后写 ROOM_ENDED；这些更新及对应事件共同提交。离开、移出复用 `forMember`，保留已提交答案与冻结名单。B/D 后续状态转换继续沿用课堂写锁，避免与收尾操作并发穿透。
+
+`RoomSnapshotService.read` 使用独立的只读 `REPEATABLE_READ` 事务，以同一数据库视图读取权限、throughSeq、课堂、最近已发布轮次、本人答案、教师统计、举手、活动互动和最近文字。它调用 `question.RoundViews` 和 `interaction.InteractionViews`；这些读取必须留在外层事务内。快照中不混入 Redis 统计或其他事务的查询结果。
 
 幂等键过期后，业务唯一约束仍生效。B 在新作答前检查原答案：同样选项返回原回执，不同选项冲突。成功结果检查先于截止判断，当前访问权限检查仍最先执行。
 
@@ -53,6 +59,10 @@
 ## 共享会话与权限
 
 使用 Spring Session JDBC 的 `SPRING_SESSION` 两张表。预登录 CSRF 会话 10 分钟；登录轮换会话 ID、CSRF，记录固定 8 小时到期点。`SessionExpiryFilter` 检查绝对到期时间，因此浏览器活动不会续满 8 小时。
+
+学生读取课堂时 joinCode 为 null；只有拥有者可查看名单和修改课堂。LEFT 成员保留列表与历史访问资格，实时读取/订阅校验使用 `RoomAccess.requireMember(..., false)`，本人历史答案/回放使用 `true`；KICKED 在两种模式下均被拒绝。当前快照属于实时恢复入口，要求 JOINED。
+
+`RoomPresence.heartbeat(roomId, user)` 在验证当前课堂资格后记录 15 秒 Redis 心跳；C 在 WebSocket 心跳中调用。成员列表批量读取这个观测，LEFT/KICKED 始终显示离线；Redis 不可用时按离线处理，成员资格仍由 MySQL 决定。
 
 `SessionUser` 只保存 userId、displayName、role，不含密码哈希。账号密码通过 BCrypt 验证，角色由数据库预置。登录失败限流、WebSocket 会话撤销及在线状态由 C 接入后完成系统联调；本基线的 HTTP 会话验证和退出失效已经可用。
 

@@ -4,24 +4,24 @@
 
 ## 已建立的交接点
 
-- A 已交付登录、共享会话、安全与事务基础。A 接着实现课堂创建、加入、生命周期与成员管理；不能把基础表存在当成业务已完成。
+- A 已实现 API-01～04、API-12～22：登录、共享会话、课堂与成员管理、生命周期、当前一致性快照；公共事务、联动清理与测试入口见 [A 成员交接说明](a-member-handoff.md)。
 - B 复用课堂写锁和幂等组件，先完成题目不可变版本，再接轮次、资格冻结、作答和统计。
 - C 接管 Outbox 发布器、WebSocket 和消息补齐。交换机/队列已声明；还需接入权限投影、限流、会话撤销和定期上界核对。
 - D 在 `interaction` 完成举手与互动状态机；媒体超时继续原 callId 的文字互动，RTC 信令与 C 对接。
 - E/F 已有可运行的登录页面、角色路由、共享请求层和类型；继续完成各业务工作区。
-- G 提供知识点、诊断、配对比较和快照/回放；与 A 合作完成一致性快照 API-22。
+- G 接续知识点、诊断、配对比较、历史快照生成和回放；API-22 已提供当前用户视图与一致性 throughSeq，序号 0 的初始快照已随课堂创建保存。
 - H 已有 Compose、健康探针、镜像锁和 CI 框架；继续实现真实指标、压测和故障证据。
 
-四个身份端点已实现 HTTP 基础行为。登录限流及 WebSocket 上的退出/到期撤销由 C 继续集成；完整系统联调通过后再将状态改为“验收通过”。
+A 的 HTTP 与数据库行为已经过本地测试。C 继续接入登录限流、WebSocket 退出/到期撤销，以及收到成员变更后的订阅关闭；其他成员接上业务后进行完整系统验收。
 
 ## HTTP 接口
 
 | 编号 | 方法与路径 | 用途 | 负责人 | 当前状态 |
 |---|---|---|---|---|
-| API-01 | GET `/auth/csrf` | 获取CSRF令牌 | A | 基础已实现 |
-| API-02 | POST `/auth/login` | 登录 | A | 基础已实现 |
-| API-03 | POST `/auth/logout` | 退出登录 | A | 基础已实现 |
-| API-04 | GET `/auth/me` | 读取当前身份 | A | 基础已实现 |
+| API-01 | GET `/auth/csrf` | 获取CSRF令牌 | A | 已实现（HTTP验证） |
+| API-02 | POST `/auth/login` | 登录 | A | 已实现（HTTP验证） |
+| API-03 | POST `/auth/logout` | 退出登录 | A | 已实现（HTTP验证） |
+| API-04 | GET `/auth/me` | 读取当前身份 | A | 已实现（HTTP验证） |
 | API-05 | GET `/knowledge-points` | 列出知识点 | G | 待实现 |
 | API-06 | POST `/knowledge-points` | 创建知识点 | G | 待实现 |
 | API-07 | GET `/questions` | 查询题库 | B | 待实现 |
@@ -29,17 +29,17 @@
 | API-09 | GET `/questions/{questionId}` | 读取题目版本 | B | 待实现 |
 | API-10 | PUT `/questions/{questionId}` | 修订题目 | B | 待实现 |
 | API-11 | POST `/questions/{questionId}/archive` | 归档题目 | B | 待实现 |
-| API-12 | POST `/rooms` | 创建课堂 | A | 待实现 |
-| API-13 | GET `/rooms` | 列出自己的课堂 | A | 待实现 |
-| API-14 | GET `/rooms/{roomId}` | 读取课堂 | A | 待实现 |
-| API-15 | PATCH `/rooms/{roomId}` | 修改课堂信息 | A | 待实现 |
-| API-16 | POST `/rooms/{roomId}/start` | 开始课堂 | A | 待实现 |
-| API-17 | POST `/rooms/{roomId}/end` | 结束课堂 | A | 待实现 |
-| API-18 | POST `/memberships` | 凭加入码进入课堂 | A | 待实现 |
-| API-19 | GET `/rooms/{roomId}/members` | 查看成员名单 | A | 待实现 |
-| API-20 | POST `/rooms/{roomId}/leave` | 主动离开课堂 | A | 待实现 |
-| API-21 | POST `/rooms/{roomId}/members/{userId}/kick` | 移出学生 | A | 待实现 |
-| API-22 | GET `/rooms/{roomId}/snapshot` | 读取可恢复课堂快照 | A/G | 待实现 |
+| API-12 | POST `/rooms` | 创建课堂 | A | 已实现（MySQL验证） |
+| API-13 | GET `/rooms` | 列出自己的课堂 | A | 已实现（MySQL验证） |
+| API-14 | GET `/rooms/{roomId}` | 读取课堂 | A | 已实现（MySQL验证） |
+| API-15 | PATCH `/rooms/{roomId}` | 修改课堂信息 | A | 已实现（MySQL验证） |
+| API-16 | POST `/rooms/{roomId}/start` | 开始课堂 | A | 已实现（MySQL验证） |
+| API-17 | POST `/rooms/{roomId}/end` | 结束课堂 | A | 已实现（MySQL验证） |
+| API-18 | POST `/memberships` | 凭加入码进入课堂 | A | 已实现（MySQL验证） |
+| API-19 | GET `/rooms/{roomId}/members` | 查看成员名单 | A | 已实现（MySQL验证） |
+| API-20 | POST `/rooms/{roomId}/leave` | 主动离开课堂 | A | 已实现（MySQL验证） |
+| API-21 | POST `/rooms/{roomId}/members/{userId}/kick` | 移出学生 | A | 已实现（MySQL验证） |
+| API-22 | GET `/rooms/{roomId}/snapshot` | 读取可恢复课堂快照 | A/G | 已实现（MySQL验证） |
 | API-23 | POST `/rooms/{roomId}/rounds` | 创建答题轮次 | B | 待实现 |
 | API-24 | GET `/rooms/{roomId}/rounds` | 列出轮次 | B | 待实现 |
 | API-25 | GET `/rooms/{roomId}/rounds/{roundId}` | 读取个人轮次视图 | B | 待实现 |

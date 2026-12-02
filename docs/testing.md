@@ -9,8 +9,9 @@
 | 前端类型与构建 | `npm run build` | Vue/TS 编译和生产静态产物 |
 | 前端基础测试 | `npm test` | CSRF/幂等键、网关错误、扫描游标、精确大序号 |
 | 契约类型同步 | `npm run api:check` | OpenAPI 重新生成类型后应没有变化 |
-| MySQL 集成 | `backend/mvnw -Pintegration verify` | Flyway、事务回滚、并发幂等、唯一约束；需要 Docker |
+| MySQL 集成 | `backend/mvnw -Pintegration verify` | Flyway、事务回滚、并发幂等、容量与版本竞争、权限撤销、快照一致性、双 HTTP 实例；默认需要 Docker |
 | 双实例会话 | `python tools/smoke-auth.py` | CSRF 与登录跨实例；退出后另一实例失效 |
+| 双实例 A 业务 | `python tools/smoke-classroom.py` | 创建与重试、加入、修改、开课、快照、离开重入、移出撤权、结课、退出 |
 
 Windows 使用 `mvnw.cmd`，macOS/Linux 使用 `./mvnw`。前端命令在 `frontend` 目录运行。仓库根目录的 `tools/check.ps1`/`tools/check.sh` 串联基础检查。
 
@@ -20,9 +21,24 @@ Windows 使用 `mvnw.cmd`，macOS/Linux 使用 `./mvnw`。前端命令在 `front
 node tools/init-env.mjs
 docker compose -f compose.yml -f compose.dev.yml up -d --build --wait --wait-timeout 240
 python tools/smoke-auth.py
+python tools/smoke-classroom.py
 ```
 
 `compose.dev.yml` 只向本机开放数据库、消息管理和后端调试端口。正式课堂入口使用基础 `compose.yml`；不要在公网发布调试覆盖配置。
+
+### 已有本机 MySQL 时运行集成测试
+
+准备独立的 MySQL 8.4 数据库 `classroom_it`，为测试账号授予该库权限，再在同一终端运行：
+
+```powershell
+$env:CLASSROOM_TEST_DB_URL = 'jdbc:mysql://127.0.0.1:3306/classroom_it?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true'
+$env:CLASSROOM_TEST_DB_USER = '测试库账号'
+$env:CLASSROOM_TEST_DB_PASSWORD = '本机测试库密码'
+cd backend
+.\mvnw.cmd -B -ntp -Pintegration verify
+```
+
+测试使用真实 MySQL 和 Flyway，不会改为 H2。未设置这些环境变量时使用 Docker/Testcontainers；Docker 不可用会报错，不会跳过测试。`TwoNodeClassroomIT` 在测试进程内启动两个独立 Spring/Tomcat 实例，绑定本机随机端口，完成 HTTP 验证后自动关闭。
 
 ## 节点故障演示入口
 
@@ -31,7 +47,7 @@ powershell -File tools/fault-app.ps1 -Instance app-a -Action stop
 powershell -File tools/fault-app.ps1 -Instance app-a -Action start
 ```
 
-脚本仅操作 app-a/app-b，不删除容器数据卷。当前可验证剩余节点继续读取共享 HTTP 会话；完整的课堂续课演示要等 C/F 的 WebSocket 补齐、B 的答案与 G 的快照完成后执行。
+脚本仅操作 app-a/app-b，不删除容器数据卷。当前可验证剩余节点继续读取共享 HTTP 会话、课堂状态与当前快照；完整的课堂续课演示还需 C/F 的 WebSocket 补齐、B 的答案接口与 G 的历史回放接入。
 
 ## 语音环境
 
@@ -50,3 +66,5 @@ H 按项目计划书第十章实现压测；此处不预填“已达标”数据
 ## 本次基线的验证记录
 
 构建和基础测试结果记录在交付说明中。真实 MySQL、Compose 与双实例检查由上述命令和 GitHub Actions 执行；未运行的检查不能记作通过。后续成员可以把实际运行证据提交到 `docs/test-reports`，原始大文件和包含敏感数据的日志留在被忽略的 `artifacts` 中。
+
+A 模块的本地验证见 [2026-12-03 验证记录](test-reports/a-member-verification.md)。

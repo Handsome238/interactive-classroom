@@ -17,7 +17,9 @@ Flyway 启动时校验并执行迁移。`V001__baseline.sql` 建立全项目共�
 
 **编号按负责人分段时必须允许乱序执行。** 本基线启用 Flyway `out-of-order=true`，允许先合入 V301 再合入 V101；各迁移只能依赖已合入 main 的表结构，不能依赖另一成员尚未提交的迁移。A 维护公共迁移的依赖顺序，并在 MySQL 集成测试中重建空库验证全部迁移的排序结果。不得使用相同编号，也不使用自动修复覆盖校验错误。
 
-采用 `V101__add_classroom_description.sql` 这种文件名，提交说明写清结构变化和兼容方式。若变更依赖高编号迁移，选用高于依赖的全局新编号并先与 A 确认登记，不能只依赖本地执行顺序。后续也可统一改为时间戳编号，但要全组同时更改规则。
+采用 `V102__add_classroom_description.sql` 这种文件名，提交说明写清结构变化和兼容方式。若变更依赖高编号迁移，选用高于依赖的全局新编号并先与 A 确认登记，不能只依赖本地执行顺序。后续也可统一改为时间戳编号，但要全组同时更改规则。
+
+当前 A 已使用 **V101__room_membership_lookup_indexes.sql**，新增历史加入码定位和成员分页索引；V001 保持原样。A 下一条迁移从 V102 起编号。
 
 ## 数据约束
 
@@ -39,4 +41,4 @@ Flyway 启动时校验并执行迁移。`V001__baseline.sql` 建立全项目共�
 
 执行迁移前保留需要的数据备份。表结构变更应能同时兼容 app-a/app-b 的部署过程；涉及不可兼容变更时由 H 停止业务入口、升级两个实例再验证，不让新旧状态契约混用。
 
-真实 MySQL 验证命令为 `backend/mvnw -Pintegration verify`。H2 只用来验证登录与 HTTP 会话行为，不能代替 MySQL 外键、JSON、生成列和行锁测试。
+真实 MySQL 验证命令为 `backend/mvnw -Pintegration verify`。默认由 Testcontainers 启动固定摘要的 MySQL 镜像，也可显式连接专用的 `classroom_it` 测试库，配置见 [运行与验收](testing.md)。H2 只用来验证登录与 HTTP 会话行为，不能代替 MySQL 外键、JSON、生成列和行锁测试。
