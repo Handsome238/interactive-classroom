@@ -5,7 +5,7 @@
 | 检查 | 命令 | 验证内容 |
 |---|---|---|
 | 契约与交接表 | `node tools/check-contract.mjs` | 47 项端点、所有引用解析、模块分工覆盖 |
-| 后端基础测试与打包 | `backend/mvnw verify` | 会话轮换、共享存储、固定到期、退出撤销、CSRF、Origin、非法角色字段、JSON 规范化 |
+| 后端基础测试与打包 | `backend/mvnw verify` | 会话轮换、共享存储、固定到期、退出撤销、CSRF、Origin、非法角色字段、JSON 规范化、MySQL 镜像兼容性与摘要一致性 |
 | 前端类型与构建 | `npm run build` | Vue/TS 编译和生产静态产物 |
 | 前端基础测试 | `npm test` | CSRF/幂等键、网关错误、扫描游标、精确大序号 |
 | 契约类型同步 | `npm run api:check` | OpenAPI 重新生成类型后应没有变化 |
