@@ -41,7 +41,7 @@ public class MembershipService {
         var room = rooms.find(roomId);
         String state = members.state(roomId, user.userId());
         if ("KICKED".equals(state)) throw new BusinessException(ErrorCode.MEMBER_KICKED);
-        return idempotency.execute(userId, "POST", "/api/v1/memberships", key, mapper.valueToTree(input), () -> {
+        var result = idempotency.execute(userId, "POST", "/api/v1/memberships", key, mapper.valueToTree(input), () -> {
             if (room.state() == State.ENDED) throw new BusinessException(ErrorCode.ROOM_ENDED);
             if (!"JOINED".equals(state)) {
                 if (rooms.joinedCount(roomId) >= room.capacity()) throw new BusinessException(ErrorCode.ROOM_FULL);
@@ -55,6 +55,14 @@ public class MembershipService {
             }
             return new Membership(room.forUser(user), members.find(roomId, user.userId(), now));
         });
+        // findCompleted 与取得幂等行锁之间，另一个实例可能已提交原加入操作；加入码也可能已被复用。
+        // 对最终重放结果的真实课堂再鉴权，不能用新课堂的加入权限读取旧课堂的成功结果。
+        if (result.replayed()) {
+            UUID replayRoom = UUID.fromString(result.data().at("/room/roomId").asText());
+            if ("KICKED".equals(members.state(replayRoom, user.userId()))) throw new BusinessException(ErrorCode.MEMBER_KICKED);
+            access.requireMember(replayRoom, user, true);
+        }
+        return result;
     }
 
     @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)

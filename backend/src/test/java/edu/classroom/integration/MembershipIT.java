@@ -3,6 +3,7 @@ package edu.classroom.integration;
 import edu.classroom.classroom.*;
 import edu.classroom.shared.api.*;
 import edu.classroom.shared.transaction.ClassroomWriter;
+import edu.classroom.shared.idempotency.IdempotencyExecutor;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
@@ -20,6 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MembershipIT extends ClassroomIntegrationSupport {
     @Autowired MembershipService members;
     @MockitoSpyBean ClassroomWriter writer;
+    @MockitoSpyBean IdempotencyExecutor idempotency;
 
     @Test void duplicateJoinDoesNotConsumeCapacityOrAppendAnotherEvent() throws Exception {
         var room = createRoom(1); String id = room.get("roomId").asText(); var input = Map.of("joinCode", room.get("joinCode").asText());
@@ -139,6 +141,34 @@ class MembershipIT extends ClassroomIntegrationSupport {
         String id = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO hand_raise(hand_id,room_id,user_id,state,queue_seq,raised_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP(3))", id, roomId, student.userId(), state, seq);
         return id;
+    }
+
+    @Test void replayDiscoveredAfterCodeResolutionStillChecksTheOriginalMembership() throws Exception {
+        var old = createRoom(2); String oldId = old.get("roomId").asText();
+        var input = new RoomModels.Join(old.get("joinCode").asText()); var key = UUID.randomUUID();
+        var lookupFinished = new CountDownLatch(1); var resume = new CountDownLatch(1);
+        IdempotencyExecutor target = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(idempotency);
+        doAnswer(invocation -> {
+            var result = invocation.callRealMethod();
+            if (Thread.currentThread().getName().equals("delayed-join")) {
+                lookupFinished.countDown(); assertThat(resume.await(10, TimeUnit.SECONDS)).isTrue();
+            }
+            return result;
+        }).when(target).findCompleted(UUID.fromString(student.userId()), "POST", "/api/v1/memberships", key);
+        var pool = Executors.newSingleThreadExecutor(action -> new Thread(action, "delayed-join"));
+        try {
+            var pending = pool.submit(() -> members.join(student, key, input));
+            assertThat(lookupFinished.await(5, TimeUnit.SECONDS)).isTrue();
+            members.join(student, key, input);
+            members.kick(UUID.fromString(oldId), UUID.fromString(student.userId()), teacher, UUID.randomUUID(), new RoomModels.Kick("撤销"));
+            jdbc.update("UPDATE classroom SET state='ENDED' WHERE room_id=?", oldId);
+            String newId = createRoom(2).get("roomId").asText();
+            jdbc.update("UPDATE classroom SET join_code=? WHERE room_id=?", input.joinCode(), newId);
+            resume.countDown();
+            assertThatThrownBy(() -> pending.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BusinessException.class)
+                .satisfies(error -> assertThat(((BusinessException)error.getCause()).code()).isEqualTo(ErrorCode.MEMBER_KICKED));
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM membership WHERE room_id=?", Integer.class, newId)).isZero();
+        } finally { resume.countDown(); pool.shutdownNow(); }
     }
     private String call(String roomId, String handId) {
         String id = UUID.randomUUID().toString();
