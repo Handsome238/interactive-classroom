@@ -35,6 +35,8 @@ A 负责的 HTTP 接口是 API-01～04、API-12～21，以及与 G 共用的 API
 
 当前快照使用只读 `REPEATABLE_READ`。所有查询使用同一 JDBC 事务，不锁写协调行，也不读取 Redis 统计。教师取得完整统计；学生只有本人答案，公布前 solution/isCorrect 为 null；通话和文字仅向双方返回；学生 joinCode 始终为 null。
 
+最新已发布轮次按 `throughSeq` 以内最后一条 `ROUND_OPENED` 事件确定，使用其中的 `payload.round.roundId` 读取轮次当前状态与固定题目版本。B 发布题目时必须在同一写事务中保存轮次、冻结名单和完整发布事件；不能只写轮次表。发布时间相同也不会改变轮次顺序。
+
 历史快照需要保存内部完整状态，再按访问者和历史公布时刻生成视图。API-22 的响应已经按当前用户裁剪；G 实现历史快照时应保存足够重建所有合法用户视图的内部状态。序号 0 的 `room_snapshot.state_json` 保存创建时的完整初始课堂，不能用当前课堂标题/容量替换历史初值。
 
 ## 成员资格与在线状态
@@ -49,4 +51,4 @@ A 负责的 HTTP 接口是 API-01～04、API-12～21，以及与 G 共用的 API
 
 ## 本地验证
 
-运行方式见 [运行与验收](testing.md)，结果见 [A 模块验证记录](test-reports/a-member-verification.md)。新增迁移为 V101，后续 A 迁移从 V102 开始。A 的接口测试使用真实 MySQL；其余成员可使用 `ClassroomIntegrationSupport` 和 `ClassroomFixtures` 编写自己的集成测试。
+运行方式见 [运行与验收](testing.md)，结果见 [A 模块验证记录](test-reports/a-member-verification.md)。新增迁移为 V101、V102，后续 A 迁移从 V103 开始。A 的接口测试使用真实 MySQL；其余成员可使用 `ClassroomIntegrationSupport` 和 `ClassroomFixtures` 编写自己的集成测试。

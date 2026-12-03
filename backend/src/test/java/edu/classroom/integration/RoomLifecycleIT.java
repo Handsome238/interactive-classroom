@@ -49,7 +49,7 @@ class RoomLifecycleIT extends ClassroomIntegrationSupport {
         assertThat(jdbc.queryForObject("SELECT state FROM hand_raise WHERE hand_id=?", String.class, waiting)).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT state FROM hand_raise WHERE hand_id=?", String.class, selected)).isEqualTo("DONE");
         assertThat(jdbc.queryForList("SELECT event_type FROM room_event WHERE room_id=? ORDER BY room_seq", String.class, id))
-            .containsExactly("ROOM_STARTED", "ROUND_CLOSED", "HAND_CANCELLED", "CALL_CHANGED", "ROOM_ENDED");
+            .containsExactly("ROOM_STARTED", "ROUND_OPENED", "ROUND_CLOSED", "HAND_CANCELLED", "CALL_CHANGED", "ROOM_ENDED");
         write(POST, "/memberships", user("STUDENT"), Map.of("joinCode", room.get("joinCode").asText()), UUID.randomUUID())
             .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROOM_ENDED"));
     }
@@ -65,7 +65,7 @@ class RoomLifecycleIT extends ClassroomIntegrationSupport {
         assertThat(jdbc.queryForObject("SELECT state FROM classroom WHERE room_id=?", String.class, id)).isEqualTo("RUNNING");
         assertThat(jdbc.queryForObject("SELECT state FROM question_round WHERE round_id=?", String.class, round)).isEqualTo("OPEN");
         assertThat(jdbc.queryForObject("SELECT state FROM hand_raise WHERE hand_id=?", String.class, hand)).isEqualTo("WAITING");
-        assertThat(seq(id)).isEqualTo(1); assertThat(events(id)).isEqualTo(1);
+        assertThat(seq(id)).isEqualTo(2); assertThat(events(id)).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM idempotency_record WHERE idempotency_key=?", Integer.class, key.toString())).isZero();
     }
 

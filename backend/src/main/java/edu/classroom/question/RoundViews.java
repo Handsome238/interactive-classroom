@@ -29,12 +29,19 @@ public class RoundViews {
     public RoundViews(JdbcTemplate jdbc, ObjectMapper mapper) { this.jdbc = jdbc; this.mapper = mapper; }
 
     public Projection latestPublished(UUID roomId, String userId, boolean teacher, String throughSeq, Instant generatedAt) {
+        // 数据库时间可能相同或回拨；使用发布事件的提交序号确定最新轮次。
+        var published = jdbc.query("""
+            SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.round.roundId')) FROM room_event
+            WHERE room_id=? AND event_type='ROUND_OPENED' AND room_seq<=?
+            ORDER BY room_seq DESC LIMIT 1
+            """, (r,n) -> r.getString(1), roomId.toString(), Long.parseLong(throughSeq));
+        if (published.isEmpty()) return new Projection(null, null, null);
         var rows = jdbc.query("""
             SELECT r.*,v.question_type,v.stem,v.options_json,v.correct_option_ids,v.explanation,v.knowledge_point_id
             FROM question_round r JOIN question_version v ON v.question_id=r.question_id AND v.version=r.question_version
-            WHERE r.room_id=? AND r.state<>'DRAFT' ORDER BY r.opened_at DESC,r.round_id DESC LIMIT 1
-            """, this::round, roomId.toString());
-        if (rows.isEmpty()) return new Projection(null, null, null);
+            WHERE r.room_id=? AND r.round_id=? AND r.state<>'DRAFT'
+            """, this::round, roomId.toString(), published.get(0));
+        if (rows.isEmpty()) throw new IllegalStateException("Published event has no matching round and question version");
         var original = rows.get(0);
         var order = teacher ? List.<String>of() : jdbc.query("SELECT option_order FROM round_eligibility WHERE round_id=? AND user_id=?",
             (r,n) -> r.getString(1), original.roundId(), userId);

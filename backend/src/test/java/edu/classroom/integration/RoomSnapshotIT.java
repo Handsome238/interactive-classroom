@@ -71,6 +71,20 @@ class RoomSnapshotIT extends ClassroomIntegrationSupport {
         assertThat(snapshot.statistics().optionCounts()).allMatch(count -> count.count() == 0);
     }
 
+    @Test void publicationSequenceDecidesTheLatestRoundWhenTimestampsTie() throws Exception {
+        String id = createRoom(2).get("roomId").asText();
+        UUID olderId = UUID.fromString("f" + UUID.randomUUID().toString().substring(1));
+        UUID newerId = UUID.fromString("0" + UUID.randomUUID().toString().substring(1));
+        String older = ClassroomFixtures.round(jdbc, id, teacher, "CLOSED", olderId);
+        String newer = ClassroomFixtures.round(jdbc, id, teacher, "CLOSED", newerId);
+        jdbc.update("UPDATE question_round SET opened_at='2026-12-03 02:00:00.000' WHERE room_id=?", id);
+        assertThat(older).isGreaterThan(newer);
+        var snapshot = snapshots.read(UUID.fromString(id), teacher);
+        assertThat(snapshot.throughSeq()).isEqualTo("2");
+        assertThat(snapshot.activeRound().roundId()).isEqualTo(newer);
+        assertThat(snapshot.statistics().roundId()).isEqualTo(newer);
+    }
+
     @Test void privateHandsCallsAndMessagesAreFilteredAndWindowIsStable() throws Exception {
         String id = createRoom(3).get("roomId").asText(); UUID roomId = UUID.fromString(id);
         member(id, student, "JOINED"); member(id, otherStudent, "JOINED");
