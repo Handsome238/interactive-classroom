@@ -1,5 +1,6 @@
 package edu.classroom.shared.api;
 import java.time.Instant;
+import edu.classroom.realtime.application.RateLimitedException;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.*;
 import org.springframework.http.ResponseEntity;
@@ -12,6 +13,11 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    @ExceptionHandler(RateLimitedException.class)
+    ResponseEntity<ApiError> rateLimited(RateLimitedException e) {
+        return ResponseEntity.status(429).header("Retry-After",Long.toString(e.retryAfterSeconds()))
+            .body(ApiError.of(ErrorCode.RATE_LIMITED));
+    }
     @ExceptionHandler(BusinessException.class)
     ResponseEntity<ApiError> business(BusinessException e) { return error(e.code()); }
     @ExceptionHandler(MethodArgumentNotValidException.class)

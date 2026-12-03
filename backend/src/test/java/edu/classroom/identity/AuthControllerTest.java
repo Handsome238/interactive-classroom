@@ -86,4 +86,19 @@ class AuthControllerTest {
             .contentType("application/json").content("{\"username\":\"teacher01\",\"password\":\""+PASSWORD+"\",\"role\":\"TEACHER\"}"))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
+    @Test void eleventhFailedLoginReturns429AndRetryAfter() throws Exception {
+        var pre=mvc.perform(get("/api/v1/auth/csrf")).andExpect(status().isOk()).andReturn();
+        var token=mapper.readTree(pre.getResponse().getContentAsString()).at("/data/csrfToken").asText();
+        var cookie=pre.getResponse().getCookie("SID");
+        String username="missing-"+UUID.randomUUID();
+        String body=mapper.writeValueAsString(new AuthController.LoginRequest(username,"wrong-password-only"));
+        for(int i=0;i<10;i++) mvc.perform(post("/api/v1/auth/login").cookie(cookie).header("X-CSRF-Token",token)
+            .with(request->{request.setRemoteAddr("198.51.100.11");return request;}).contentType("application/json").content(body))
+            .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTH_FAILED"));
+        var result=mvc.perform(post("/api/v1/auth/login").cookie(cookie).header("X-CSRF-Token",token)
+            .with(request->{request.setRemoteAddr("198.51.100.11");return request;}).contentType("application/json").content(body))
+            .andExpect(status().isTooManyRequests()).andExpect(jsonPath("$.code").value("RATE_LIMITED"))
+            .andExpect(header().exists("Retry-After")).andReturn();
+        assertThat(Long.parseLong(result.getResponse().getHeader("Retry-After"))).isBetween(1L,60L);
+    }
 }

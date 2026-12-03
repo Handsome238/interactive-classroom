@@ -1,0 +1,36 @@
+# C 成员交接说明
+
+C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、RabbitMQ 跨实例扇出、2 秒上界补偿巡检、WebSocket `/ws/v1` 实时网关、15 类持久化事件权限投影、HTTP 补齐接口 `API-41`、背压控制及全局限流降级。接口契约沿用 `docs/spec/openapi.json`，未变更前端生成类型。
+
+## 已完成的功能
+
+| 模块/入口 | 实现内容 |
+|---|---|
+| `OutboxPublisher` / `OutboxRepository` | 每 50ms 领取待发或租约到期批次（每批最多 100 条、15 秒租约、租约栅栏防旧持有者覆盖），仅投递 6 个元数据字段到 `classroom.events.v1`（`room.<roomId>`），启用 publisher confirm 与 mandatory；失败按 `1, 2, 5, 10, 30` 秒退避重试 |
+| `RoomEventRabbitListener` / `MissingEventReconciler` | 消费各实例独立队列 `classroom.gateway.<instanceId>` 并手动 `ack`，触发 `RoomWakeupDispatcher`；对本实例有活跃订阅的课堂每 2 秒核对 `classroom_writer.last_seq` 补偿唤醒 |
+| `API-41` (`GET /api/v1/rooms/{roomId}/events`) | 游标补齐、保留窗口检查（`CURSOR_AHEAD` 409、`CURSOR_EXPIRED` 410、`VALIDATION_FAILED` 400）、`LEFT` 保留回放访问权、`KICKED` 返回 403；空可见批次仍推进 `scannedThroughSeq` |
+| `EventVisibilityProjector` | 15 类持久化事件出站投影：学生隐藏 `ROUND_CREATED`、`MEMBER_KICKED` 及他人私有事件；裁剪 `joinCode` 与 `solution`；按 `round_eligibility` 重排选项；历史 `ROUND_REVEALED` 前的 `ANSWER_ACCEPTED.answer.isCorrect` 保持 `null` |
+| `/ws/v1` 网关 (`RoomWebSocketHandler`) | 基于 `SID` 会话与 `OriginFilter` 握手；发送 `server.hello`；处理 `subscribe`、`unsubscribe`、`ack`、`ping`/`pong`；拒绝二进制帧（`1008`）；15 秒无心跳断开；单批最多 100 条且不超过 256KiB；未确认达到 **32 批**或 **1MiB** 时下发 `sync.required(BUFFER_OVERFLOW)` 并关闭为 **`4408`** |
+| 会话与成员撤权 | 接入 `AuthController.logout`、`SessionExpiryFilter` 及跨实例共享 `SessionRepository` 校验，失效关闭 **`4401`**；增量扫描遇 `MEMBER_KICKED` 关闭 **`4403`**，遇 `MEMBER_LEFT` 优雅退订并发送 `unsubscribed` |
+| 限流与降级 (`RateLimitService`) | 基于 Redis Lua 脚本实现第十章全部场景限流，Redis 不可用时降级为进程内有界限流并记录 WARN 日志；已接入 `AuthController.login`（失败 10 次后第 11 次返回 `429 RATE_LIMITED` 与 `Retry-After` 响应头，登录成功不计失败） |
+
+## 与各成员的接入点
+
+| 对接成员 | C 已提供的入口/机制 | 接续与配合要点 |
+|---|---|---|
+| A | `PresenceService`、`RoomSessionRevoker`、`GatewaySessionVerifier` | `subscribe` 与 `ping` 心跳同步调用 `RoomPresence.heartbeat(roomId, sessionUser)`（写入 `classroom:presence:<roomId>:<userId>`）；C 自身多连接追踪使用独立 ZSET 键 `classroom:realtime:connections:<roomId>:<userId>`，不与 `RoomPresence` 冲突 |
+| B | `RoundStatisticsProvider` SPI、`RateLimitService`、`EventVisibilityProjector` | 实现 `RoundStatisticsProvider.statistics(roomId, teacher, throughSeq)` Bean 即可自动接入 100ms 合并窗口推送 `stats.updated`；写事件时保持与接口文档第 6 章一致的 `payload` 结构；答题限流可直接调用 `RateLimitService.acquire(RateLimitScenario.ANSWER_SUBMIT, ...)` |
+| D | `RtcSignalingRelay`、`RtcRabbitListener`、`RateLimitService` | WS 端 `rtc.offer` / `rtc.answer` / `rtc.ice` 与 `classroom.rtc.v1` 跨实例转发已就绪（基于 `voice_call` 表校验 `CONNECTING`/`ACTIVE` 与 `AUDIO` 模式，服务端生成 `senderId` 并路由）；举手与通话文字限流可调用 `RateLimitService.acquire(RateLimitScenario.HAND_ACTION / CALL_MESSAGE, ...)` |
+| F | `/ws/v1` 协议、`API-41`、`applyBatch` 区间约定 | 建连后按 `heartbeatMs=5000` 发 `ping`；收到 `events.batch` 应用完成后再发 `ack`；收到 `sync.required` 或 `4408` 时重读 `API-22` 快照后重订；收到 `4401` 跳转登录，收到 `4403` 退出课堂清理状态 |
+| G | `API-41`、`EventVisibilityProjector` | 课后回放可通过 `/events?afterSeq=...&untilSeq=...` 分页补齐，历史公布状态投影口径与实时通道一致 |
+| H | Micrometer 指标、`RateLimitService`、配置开关 | 已注册 `classroom_outbox_pending`、`classroom_outbox_oldest_age_seconds`、`classroom_ws_connections`（均带 `instance_id` 标签）与 `classroom_event_replay_total`（`reason=http_catchup`）；`TELEMETRY`/`OBSERVABILITY` 限流可复用 `RateLimitService` |
+
+## 本地与集成验证说明
+
+- **本地基线校验（无 Docker、H2 + Mock 中间件）**：
+  - `node tools/check-contract.mjs` 通过（47 个 HTTP 接口与交接表一致）。
+  - `backend` 单元与端到端测试（`AuthControllerTest` 登录 429 与注销回归、`OutboxRepositoryTest`、`OutboxPublisherTest`、`RoomEventRabbitListenerTest`、`MissingEventReconcilerTest`、`EventVisibilityProjectorTest`、`EventCatchupServiceTest`、`RoomEventsControllerTest`、`RateLimitServiceTest`、`PresenceServiceTest`、`RtcSignalingRelayTest`、`GatewaySessionVerifierTest`、`RoomWebSocketHandlerTest`、`RoomWebSocketEndpointTest`、`RealtimeConfigurationTest`）共 **138 项测试通过**（本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
+  - `frontend` 执行 `npm run api:check`、`npm run build` 与 `npm test`（6 项测试）全部通过。
+- **真实 MySQL 8 与容器验收**：
+  - 已在 `backend/src/test/java/edu/classroom/integration/RealtimeMySqlIT.java` 补充真实 MySQL 8 集成测试，覆盖 `OutboxRepository` 双实例并发领取与租约接管、`MissingEventReconciler` 唤醒、以及 `API-41` 对真实 MySQL `JSON` 列 15 类事件投影与游标异常的处理。
+  - 同时验证了无 RabbitMQ 环境（如 `TwoNodeClassroomIT`）下应用启动、失败退避与快速关闭的安全性。真实 MySQL 8、Redis Lua 脚本与 RabbitMQ 双实例联通由 GitHub Actions 的 `build-and-test`（`-Pintegration`）与 `compose-smoke` 作业以及容器环境完成验收。

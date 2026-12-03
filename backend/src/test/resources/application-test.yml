@@ -18,6 +18,12 @@ spring:
   rabbitmq:
     password: test-only-rabbit-password
 app:
+  realtime:
+    outbox-enabled: false
+    rabbit-listener-enabled: false
+    reconciler-enabled: false
+    heartbeat-check-enabled: false
+    redis-enabled: false
   allowed-origins: https://localhost:8443
   management:
     password: test-only-management-password

@@ -1,5 +1,8 @@
 package edu.classroom.identity;
 import edu.classroom.shared.api.*;
+import edu.classroom.realtime.application.RateLimitService;
+import edu.classroom.realtime.domain.SessionRevoked;
+import org.springframework.context.ApplicationEventPublisher;
 import jakarta.servlet.http.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -20,8 +23,10 @@ public class AuthController {
     private final UserRepository users; private final PasswordEncoder passwords;
     private final CsrfTokenRepository csrf; private final SecurityContextRepository contexts; private final CurrentUser current;
     private final String dummyHash;
-    public AuthController(UserRepository users,PasswordEncoder passwords,CsrfTokenRepository csrf,SecurityContextRepository contexts,CurrentUser current) {
+    private final RateLimitService rateLimits; private final ApplicationEventPublisher events;
+    public AuthController(UserRepository users,PasswordEncoder passwords,CsrfTokenRepository csrf,SecurityContextRepository contexts,CurrentUser current,RateLimitService rateLimits,ApplicationEventPublisher events) {
         this.users=users;this.passwords=passwords;this.csrf=csrf;this.contexts=contexts;this.current=current;
+        this.rateLimits=rateLimits;this.events=events;
         this.dummyHash=passwords.encode(UUID.randomUUID().toString());
     }
     @GetMapping("/csrf") public ApiResponse<Map<String,String>> csrf(HttpServletRequest req) {
@@ -31,9 +36,10 @@ public class AuthController {
         return ApiResponse.ok(Map.of("csrfToken",value));
     }
     @PostMapping("/login") public ApiResponse<SessionView> login(@Valid @RequestBody LoginRequest body,HttpServletRequest req,HttpServletResponse res) {
+        rateLimits.checkLogin(body.username(),req.getRemoteAddr());
         var account=users.findByUsername(body.username());
         boolean valid=passwords.matches(body.password(),account.map(UserRepository.Account::passwordHash).orElse(dummyHash));
-        if(account.isEmpty() || !valid) throw new BusinessException(ErrorCode.AUTH_FAILED);
+        if(account.isEmpty() || !valid) { rateLimits.recordLoginFailure(body.username(),req.getRemoteAddr());throw new BusinessException(ErrorCode.AUTH_FAILED); }
         var user=account.get().user(); req.getSession(); req.changeSessionId();
         var expires=Instant.now().plusSeconds(8*3600); req.getSession().setAttribute(EXPIRES_AT,expires);req.getSession().setMaxInactiveInterval(8*3600);
         var context=SecurityContextHolder.createEmptyContext();
@@ -44,6 +50,6 @@ public class AuthController {
     }
     @GetMapping("/me") public ApiResponse<SessionUser> me() { return ApiResponse.ok(current.require()); }
     @PostMapping("/logout") public ApiResponse<Map<String,Object>> logout(HttpServletRequest req) {
-        var session=req.getSession(false);if(session!=null) session.invalidate();SecurityContextHolder.clearContext();return ApiResponse.ok(Map.of());
+        var session=req.getSession(false);if(session!=null) { String id=session.getId();session.invalidate();events.publishEvent(new SessionRevoked(id)); }SecurityContextHolder.clearContext();return ApiResponse.ok(Map.of());
     }
 }

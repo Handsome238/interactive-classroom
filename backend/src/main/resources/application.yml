@@ -28,8 +28,8 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD}
-      connect-timeout: 2s
-      timeout: 2s
+      connect-timeout: 200ms
+      timeout: 200ms
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
     port: ${RABBITMQ_PORT:5672}
@@ -80,6 +80,16 @@ management:
           include: readinessState,db
 app:
   instance-id: ${INSTANCE_ID:app-local}
+  realtime:
+    outbox-enabled: true
+    rabbit-listener-enabled: true
+    reconciler-enabled: true
+    heartbeat-check-enabled: true
+    redis-enabled: true
+    outbox-batch-size: 100
+    outbox-lease-seconds: 15
+    outbox-poll-ms: 50
+    reconcile-ms: 2000
   allowed-origins: ${APP_ALLOWED_ORIGINS:https://localhost:8443}
   management:
     username: ${MANAGEMENT_USER:monitor}
