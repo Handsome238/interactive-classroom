@@ -13,6 +13,9 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration;
 import org.springframework.amqp.core.AcknowledgeMode;
+import org.springframework.amqp.core.Binding;
+import org.springframework.amqp.core.FanoutExchange;
+import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -120,5 +123,32 @@ class RealtimeConfigurationTest {
                     var scheduler = context.getBean("realtimeTaskScheduler", ThreadPoolTaskScheduler.class);
                     assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize()).isEqualTo(2);
                 });
+    }
+
+    @Test
+    void presenceTopologyUsesRabbitMq4CompatibleDurableDeclarations() {
+        var config = new PresenceMessagingConfiguration();
+        var declarables = config.presenceTopology("app-a");
+        var exchanges = declarables.getDeclarablesByType(FanoutExchange.class);
+        var queues = declarables.getDeclarablesByType(Queue.class);
+        var bindings = declarables.getDeclarablesByType(Binding.class);
+        assertThat(exchanges).singleElement().satisfies(exchange -> {
+            assertThat(exchange.getName()).isEqualTo(PresenceMessagingConfiguration.EXCHANGE);
+            assertThat(exchange.isDurable()).isTrue();
+            assertThat(exchange.isAutoDelete()).isFalse();
+        });
+        assertThat(queues).singleElement().satisfies(queue -> {
+            assertThat(queue.getName()).isEqualTo("classroom.presence.app-a");
+            assertThat(queue.isDurable()).isTrue();
+            assertThat(queue.isExclusive()).isFalse();
+            assertThat(queue.isAutoDelete()).isFalse();
+            assertThat(queue.getArguments()).containsEntry("x-message-ttl", 15_000);
+        });
+        assertThat(bindings).singleElement().satisfies(binding -> {
+            assertThat(binding.getExchange()).isEqualTo(PresenceMessagingConfiguration.EXCHANGE);
+            assertThat(binding.getDestination()).isEqualTo("classroom.presence.app-a");
+        });
+        assertThatThrownBy(() -> config.presenceTopology("bad.instance"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

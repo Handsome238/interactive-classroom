@@ -11,7 +11,7 @@ C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、
 | `API-41` (`GET /api/v1/rooms/{roomId}/events`) | 游标补齐、保留窗口检查（`CURSOR_AHEAD` 409、`CURSOR_EXPIRED` 410、`VALIDATION_FAILED` 400）、`LEFT` 保留回放访问权、`KICKED` 返回 403；空可见批次仍推进 `scannedThroughSeq` |
 | `EventVisibilityProjector` | 15 类持久化事件出站投影：学生隐藏 `ROUND_CREATED`、`MEMBER_KICKED` 及他人私有事件；裁剪 `joinCode` 与 `solution`；按 `round_eligibility` 重排选项；历史 `ROUND_REVEALED` 前的 `ANSWER_ACCEPTED.answer.isCorrect` 保持 `null` |
 | `/ws/v1` 网关 (`RoomWebSocketHandler`) | 基于 `SID` 会话与 `OriginFilter` 握手；发送 `server.hello`；处理 `subscribe`、`unsubscribe`、`ack`、`ping`/`pong`；拒绝二进制帧（`1008`）；15 秒无心跳断开；采用公平连接锁与逐批调度发送（单批最多 100 条且不超过 256KiB），批次间允许入站 `ack` 及时释放窗口；未确认达到 **32 批**或 **1MiB** 时下发 `sync.required(BUFFER_OVERFLOW)` 并关闭为 **`4408`** |
-| 跨实例在线通知 (`PresenceNotifier` / `PresenceRabbitListener`) | 通过非持久化 `FanoutExchange`（`classroom.presence.v1`）与 15 秒 TTL 队列（`classroom.presence.<instanceId>`）将学生上下线 `presence.changed` 转发至教师所在实例，远端收件时重验会话与 `RoomAccess.requireTeacher`；不写 `room_event` 与 `outbox` |
+| 跨实例在线通知 (`PresenceNotifier` / `PresenceRabbitListener`) | 通过 durable `FanoutExchange`（`classroom.presence.v1`）与 durable 15 秒 TTL 队列（`classroom.presence.<instanceId>`，适配 RabbitMQ 4）投递 `NON_PERSISTENT`（15 秒过期）消息，将学生上下线 `presence.changed` 转发至教师所在实例，远端收件时重验会话与 `RoomAccess.requireTeacher`；不写 `room_event` 与 `outbox` |
 | 会话与成员撤权 | 接入 `AuthController.logout`、`SessionExpiryFilter` 及跨实例共享 `SessionRepository` 校验，失效关闭 **`4401`**；增量扫描遇 `MEMBER_KICKED` 关闭 **`4403`**，遇 `MEMBER_LEFT` 优雅退订并发送 `unsubscribed` |
 | 限流与降级 (`RateLimitService`) | 基于 Redis Lua 脚本实现第十章全部场景限流，Redis 不可用时降级为进程内有界限流并记录 WARN 日志；已接入 `AuthController.login`（失败 10 次后第 11 次返回 `429 RATE_LIMITED` 与 `Retry-After` 响应头，登录成功不计失败） |
 
@@ -30,7 +30,7 @@ C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、
 
 - **本地基线校验（无 Docker、H2 + Mock 中间件）**：
   - `node tools/check-contract.mjs` 通过（47 个 HTTP 接口与交接表一致）。
-  - `backend` 单元与端到端测试（含 `AuthControllerTest`、`OutboxRepositoryTest`、`OutboxPublisherTest`、`RoomEventRabbitListenerTest`、`PresenceRabbitListenerTest`、`MissingEventReconcilerTest`、`EventVisibilityProjectorTest`、`EventCatchupServiceTest`、`RoomEventsControllerTest`、`RateLimitServiceTest`、`PresenceServiceTest`、`RtcSignalingRelayTest`、`GatewaySessionVerifierTest`、`RoomWebSocketHandlerTest`（含 3301 条并发确认补齐）、`RoomWebSocketEndpointTest`、`RealtimeConfigurationTest` 等）共 **145 项测试通过**（本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
+  - `backend` 单元与端到端测试（含 `AuthControllerTest`、`OutboxRepositoryTest`、`OutboxPublisherTest`、`RoomEventRabbitListenerTest`、`PresenceRabbitListenerTest`、`MissingEventReconcilerTest`、`EventVisibilityProjectorTest`、`EventCatchupServiceTest`、`RoomEventsControllerTest`、`RateLimitServiceTest`、`PresenceServiceTest`、`RtcSignalingRelayTest`、`GatewaySessionVerifierTest`、`RoomWebSocketHandlerTest`（含 3301 条并发确认补齐）、`RoomWebSocketEndpointTest`、`RealtimeConfigurationTest` 等）共 **146 项测试通过**（本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
   - `frontend` 执行 `npm run api:check`、`npm run build` 与 `npm test`（39 项测试）全部通过。
 - **真实 MySQL 8 与容器验收**：
   - 已在 `backend/src/test/java/edu/classroom/integration/RealtimeMySqlIT.java` 补充真实 MySQL 8 集成测试，覆盖 `OutboxRepository` 双实例并发领取与租约接管、`MissingEventReconciler` 唤醒、以及 `API-41` 对真实 MySQL `JSON` 列 15 类事件投影与游标异常的处理，并在专用 MySQL 8.0 实例上完成连续两轮重复运行隔离验证（5/5 通过）。
