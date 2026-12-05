@@ -67,4 +67,4 @@ H 按项目计划书第十章实现压测；此处不预填“已达标”数据
 
 构建和基础测试结果记录在交付说明中。真实 MySQL、Compose 与双实例检查由上述命令和 GitHub Actions 执行；未运行的检查不能记作通过。后续成员可以把实际运行证据提交到 `docs/test-reports`，原始大文件和包含敏感数据的日志留在被忽略的 `artifacts` 中。
 
-A 模块的本地验证见 [2026-12-03 验证记录](test-reports/a-member-verification.md)。
+A 模块的本地验证见 [2026-12-03 验证记录](test-reports/a-member-verification.md)。E 模块 Step 2（课堂生命周期与成员）的验证见 [2026-12-05 验证记录](test-reports/e-member-step2.md)。
