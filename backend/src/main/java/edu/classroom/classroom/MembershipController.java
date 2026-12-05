@@ -2,6 +2,8 @@ package edu.classroom.classroom;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import edu.classroom.identity.CurrentUser;
+import edu.classroom.realtime.application.RateLimitService;
+import edu.classroom.realtime.domain.RateLimitScenario;
 import edu.classroom.shared.api.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -15,11 +17,17 @@ import static edu.classroom.classroom.RoomModels.*;
 public class MembershipController {
     private final CurrentUser current;
     private final MembershipService members;
-    public MembershipController(CurrentUser current, MembershipService members) { this.current = current; this.members = members; }
+    private final RateLimitService rateLimits;
+    public MembershipController(CurrentUser current, MembershipService members, RateLimitService rateLimits) {
+        this.current = current; this.members = members; this.rateLimits = rateLimits;
+    }
 
     @PostMapping("/memberships")
     public ResponseEntity<ApiResponse<JsonNode>> join(@RequestHeader("Idempotency-Key") UUID key, @Valid @RequestBody Join input) {
-        return MutationResponse.of(members.join(current.student(), key, input), 200);
+        var user = current.student();
+        // 按账号统计合法格式的加入尝试，包含无效加入码和重试；在业务事务前拒绝超额请求。
+        rateLimits.acquire(RateLimitScenario.JOIN_ROOM, user.userId());
+        return MutationResponse.of(members.join(user, key, input), 200);
     }
 
     @GetMapping("/rooms/{roomId}/members")

@@ -13,6 +13,7 @@ class Client:
         self.cookie = None
         self.csrf = None
         self.last_headers = {}
+        self.join_attempts = 0
 
     def request(self, port, method, path, body=None, key=None, expected=200):
         headers = {'Origin': self.origin, 'Accept': 'application/json'}
@@ -28,6 +29,8 @@ class Client:
             payload = json.dumps(body).encode('utf-8')
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
         try:
+            if method == 'POST' and path == '/memberships':
+                self.join_attempts += 1
             connection.request(method, '/api/v1' + path, body=payload, headers=headers)
             response = connection.getresponse()
             content = json.loads(response.read())
@@ -104,10 +107,20 @@ def main():
     assert teacher.request(a, 'POST', room_path + '/end', {'expectedVersion': 3}, end_key) == ended
     snapshot = teacher.request(a, 'GET', room_path + '/snapshot')
     assert snapshot['throughSeq'] == '7' and snapshot['room']['state'] == 'ENDED'
+
+    # 已移出的账号继续提交合法格式的加入尝试，同样计入配额；两个节点共享每账号 10 次额度。
+    assert student.join_attempts < 10
+    for attempt in range(10 - student.join_attempts):
+        denied = student.request(a if attempt % 2 == 0 else b, 'POST', '/memberships', join_input, uuid4(), expected=403)
+        assert denied['code'] == 'MEMBER_KICKED'
+    limited = student.request(b, 'POST', '/memberships', join_input, uuid4(), expected=429)
+    assert limited['code'] == 'RATE_LIMITED'
+    assert 1 <= int(student.last_headers['retry-after']) <= 60
+
     for client in (teacher, student):
         client.request(a, 'POST', '/auth/logout')
         client.request(b, 'GET', '/auth/me', expected=401)
-    print('PASS: cross-instance create/replay, join, query, update, start, snapshot, leave/rejoin, kick/revoke, end/replay, logout')
+    print('PASS: cross-instance create/replay, join, query, update, start, snapshot, leave/rejoin, kick/revoke, end/replay, shared join quota, logout')
 
 
 if __name__ == '__main__':
