@@ -9,6 +9,7 @@ import edu.classroom.classroom.RoomAccess;
 import edu.classroom.realtime.application.EventCatchupService;
 import edu.classroom.realtime.application.GatewaySessionVerifier;
 import edu.classroom.realtime.application.PresenceService;
+import edu.classroom.realtime.application.PresenceNotifier;
 import edu.classroom.realtime.application.ProtocolValues;
 import edu.classroom.realtime.application.RateLimitedException;
 import edu.classroom.realtime.application.RealtimeConnectionRegistry;
@@ -61,6 +62,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     private final RealtimeConnectionRegistry registry;
     private final RoomSessionRevoker revoker;
     private final PresenceService presence;
+    private final PresenceNotifier presenceNotifier;
     private final RtcSignalingRelay rtc;
     private final ObjectProvider<RoundStatisticsProvider> statistics;
     private final Executor executor;
@@ -76,7 +78,8 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
                                 ObjectProvider<RoundStatisticsProvider> statistics,
                                 @Qualifier("gatewayExecutor") Executor executor,
                                 @Qualifier("gatewayTaskScheduler") TaskScheduler scheduler,
-                                Clock clock, @Value("${app.instance-id}") String instanceId, RoomSessionRevoker revoker) {
+                                Clock clock, @Value("${app.instance-id}") String instanceId, RoomSessionRevoker revoker,
+                                PresenceNotifier presenceNotifier) {
         this.mapper = mapper.copy().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         reader = this.mapper.readerFor(WireEnvelope.class).with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -84,7 +87,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         this.dispatcher = dispatcher; this.registry = registry; this.presence = presence; this.rtc = rtc;
         this.statistics = statistics; this.executor = executor; this.scheduler = scheduler;
         this.clock = clock; this.instanceId = instanceId;
-        this.revoker = revoker;
+        this.revoker = revoker; this.presenceNotifier = presenceNotifier;
     }
 
     @Override
@@ -99,11 +102,12 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         registry.register(new RealtimeConnectionRegistry.Peer(connection.id, context, () -> connection.roomId,
                 envelope -> execute(connection, () -> receive(connection, envelope)),
                 code -> close(connection, code, code == 4403 ? "PERMISSION_REVOKED" : "SESSION_EXPIRED")));
-        synchronized (connection) {
+        connection.lock.lock();
+        try {
             send(connection, envelope("server.hello", null, null, Map.of("connectionId", connection.id,
                     "instanceId", instanceId, "heartbeatMs", 5000, "maxFrameBytes", MAX_FRAME_BYTES,
                     "serverTime", clock.instant())));
-        }
+        } finally { connection.lock.unlock(); }
     }
 
     @Override
@@ -129,7 +133,8 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
             error(connection, null, ErrorCode.VALIDATION_FAILED);
             return;
         }
-        synchronized (connection) {
+        connection.lock.lock();
+        try {
             try {
                 if (!authorized(connection)) { return; }
                 if (!command.type().equals("subscribe") && connection.roomId != null) {
@@ -168,7 +173,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
                 error(connection, command.msgId(), ErrorCode.INTERNAL_ERROR);
                 close(connection, 1011, "INTERNAL_ERROR");
             }
-        }
+        } finally { connection.lock.unlock(); }
     }
 
     private void subscribe(Connection connection, WireEnvelope command) {
@@ -233,43 +238,61 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private void enqueueBatches(Connection connection, String room, long upper) {
-        if (!room.equals(connection.roomId) || connection.closed) { return; }
-        connection.head.accumulateAndGet(upper, Math::max);
-        if (connection.scanQueued.compareAndSet(false, true)) {
+        connection.lock.lock();
+        try {
+            if (!room.equals(connection.roomId) || connection.closed) { return; }
+            connection.head.accumulateAndGet(upper, Math::max);
+            if (!connection.scanQueued.compareAndSet(false, true)) { return; }
+        } finally { connection.lock.unlock(); }
+        try {
+            executor.execute(() -> scanNextBatch(connection, room));
+        } catch (RuntimeException e) {
+            connection.scanQueued.set(false);
+            close(connection, 1013, "OVERLOADED");
+        }
+    }
+
+    private void scanNextBatch(Connection connection, String room) {
+        try {
+            long upper = connection.head.get();
+            // Do not hold this connection's lock while revoking other connections.
+            processMembershipChanges(connection, room, upper);
+            connection.lock.lock();
             try {
-                executor.execute(() -> {
-                    connection.scanQueued.set(false);
-                    long scanUpper = connection.head.get();
-                    try {
-                        // 关闭其他连接时不持有本连接锁，避免同课堂多个扫描任务互相等待。
-                        processMembershipChanges(connection, room, scanUpper);
-                    } catch (RuntimeException e) { close(connection, 1011, "MEMBERSHIP_SCAN_FAILED"); return; }
-                    synchronized (connection) {
-                        if (connection.closed || !room.equals(connection.roomId)) { return; }
-                        try {
-                            if (authorized(connection)) { sendBatches(connection, scanUpper); scheduleStatistics(connection); }
-                        } catch (BusinessException e) {
-                            if (e.code() == ErrorCode.CURSOR_EXPIRED) { syncRequired(connection, room, "CURSOR_EXPIRED"); }
-                            else if (e.code() == ErrorCode.FORBIDDEN) { membershipRejected(connection); }
-                            else { error(connection, null, e.code()); }
-                        } catch (RuntimeException e) { close(connection, 1011, "INTERNAL_ERROR"); }
-                    }
-                });
-            } catch (RuntimeException e) {
+                if (room.equals(connection.roomId) && authorized(connection)) { sendBatches(connection, upper); }
+            } catch (BusinessException e) {
+                if (e.code() == ErrorCode.CURSOR_EXPIRED) { syncRequired(connection, room, "CURSOR_EXPIRED"); }
+                else if (e.code() == ErrorCode.FORBIDDEN) { membershipRejected(connection); }
+                else { error(connection, null, e.code()); close(connection, 1011, "CATCHUP_FAILED"); }
+            } finally { connection.lock.unlock(); }
+        } catch (RuntimeException e) { close(connection, 1011, "INTERNAL_ERROR"); }
+        finally {
+            String nextRoom;
+            long nextHead;
+            connection.lock.lock();
+            try {
                 connection.scanQueued.set(false);
-                throw e;
-            }
+                nextRoom = connection.closed ? null : connection.roomId;
+                nextHead = connection.head.get();
+                if (nextRoom != null && connection.deliveredSeq >= nextHead) {
+                    scheduleStatistics(connection);
+                    nextRoom = null;
+                }
+            } finally { connection.lock.unlock(); }
+            // Each task sends at most one batch and releases the fair lock before queuing another.
+            if (nextRoom != null) { enqueueBatches(connection, nextRoom, nextHead); }
         }
     }
 
     private void processMembershipChanges(Connection source, String room, long upper) {
         long cursor;
         RoomWakeupDispatcher.Subscription subscription;
-        synchronized (source) {
+        source.lock.lock();
+        try {
             if (source.closed || !room.equals(source.roomId)) { return; }
             cursor = source.membershipScannedSeq;
             subscription = source.subscription;
-        }
+        } finally { source.lock.unlock(); }
         UUID roomId = UUID.fromString(room);
         while (cursor < upper) {
             var changes = events.membershipChanges(roomId, cursor, upper, 100);
@@ -280,24 +303,26 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
                     revoker.revokeRoomUser(roomId, userId);
                 } else {
                     for (var peer : connections.values()) {
-                        synchronized (peer) {
+                        peer.lock.lock();
+                        try {
                             if (room.equals(peer.roomId) && userId.equals(peer.context.user().userId())
                                     && event.roomSeq() > peer.membershipSinceSeq) { unsubscribeAndNotify(peer); }
-                        }
+                        } finally { peer.lock.unlock(); }
                     }
                 }
             }
             cursor = changes.get(changes.size() - 1).roomSeq();
         }
-        synchronized (source) {
+        source.lock.lock();
+        try {
             if (source.subscription == subscription) {
                 source.membershipScannedSeq = Math.max(source.membershipScannedSeq, upper);
             }
-        }
+        } finally { source.lock.unlock(); }
     }
 
     private void sendBatches(Connection connection, long upper) {
-        while (!connection.closed && connection.deliveredSeq < upper) {
+        if (!connection.closed && connection.deliveredSeq < upper) {
             int limit = 100;
             byte[] bytes;
             long through;
@@ -353,13 +378,14 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private void presenceChanged(String room, String owner, String user, boolean online) {
-        registry.deliver(room, owner, envelope("presence.changed", null, room,
-                Map.of("userId", user, "online", online, "observedAt", clock.instant())));
+        presenceNotifier.notifyChanged(room, owner, user, online);
     }
 
     private void receive(Connection connection, WireEnvelope envelope) {
         if (connection.roomId != null && connection.roomId.equals(envelope.roomId()) && authorized(connection)) {
-            access.requireMember(UUID.fromString(connection.roomId), connection.context.user(), false);
+            if (envelope.type().equals("presence.changed")) {
+                access.requireTeacher(UUID.fromString(connection.roomId), connection.context.user());
+            } else { access.requireMember(UUID.fromString(connection.roomId), connection.context.user(), false); }
             send(connection, envelope);
         }
     }
@@ -367,7 +393,8 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     private void execute(Connection connection, Runnable action) {
         try {
             executor.execute(() -> {
-                synchronized (connection) {
+                connection.lock.lock();
+                try {
                     if (connection.closed) { return; }
                     try { action.run(); }
                     catch (BusinessException e) {
@@ -375,7 +402,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
                         else { close(connection, 1011, "DELIVERY_REJECTED"); }
                     }
                     catch (RuntimeException e) { close(connection, 1011, "INTERNAL_ERROR"); }
-                }
+                } finally { connection.lock.unlock(); }
             });
         } catch (RuntimeException e) { close(connection, 1013, "OVERLOADED"); }
     }
@@ -469,7 +496,8 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private void close(Connection connection, int code, String reason) {
-        synchronized (connection) {
+        connection.lock.lock();
+        try {
             if (connection.closed) { return; }
             connection.closed = true;
             connections.remove(connection.socket.getId(), connection);
@@ -477,7 +505,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
             unsubscribe(connection);
             try { connection.socket.close(new CloseStatus(code, reason)); }
             catch (IOException e) { /* 连接已从本实例清理。 */ }
-        }
+        } finally { connection.lock.unlock(); }
     }
 
     @Override
@@ -493,6 +521,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private final class Connection {
+        private final java.util.concurrent.locks.ReentrantLock lock = new java.util.concurrent.locks.ReentrantLock(true);
         private final String id = UUID.randomUUID().toString();
         private final WebSocketSession socket;
         private final GatewaySession context;

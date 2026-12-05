@@ -22,6 +22,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.web.socket.*;
@@ -85,7 +91,8 @@ class RoomWebSocketHandlerTest {
             timers.add(invocation.getArgument(0)); deadlines.add(invocation.getArgument(1)); return null;
         }).when(scheduler).schedule(any(Runnable.class), any(Instant.class));
         handler = new RoomWebSocketHandler(mapper, sessions, access, repository, catchup, dispatcher,
-                registry, presence, rtc, provider, executor, scheduler, clock, "app-a", new RoomSessionRevoker(registry));
+                registry, presence, rtc, provider, executor, scheduler, clock, "app-a", new RoomSessionRevoker(registry),
+                new PresenceNotifier(mock(RabbitTemplate.class), mapper, registry, sessions, access, clock, "app-a"));
     }
 
     @AfterEach
@@ -102,6 +109,46 @@ class RoomWebSocketHandlerTest {
         command(client, "unsubscribe", db.roomId, Map.of());
         command(client, "ping", null, Map.of("clientSendMs", 3));
         verifyNoMoreInteractions(roomPresence);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void closingOneOfTwoStudentConnectionsAcrossInstancesOnlyNotifiesOfflineAfterTheLastClose() throws Exception {
+        var template = mock(StringRedisTemplate.class);
+        var tokens = new java.util.HashSet<String>();
+        doAnswer(invocation -> {
+            Object[] args = (Object[]) invocation.getRawArguments()[2];
+            int before = tokens.size();
+            if (args[0].equals("touch")) { tokens.add(args[3].toString()); }
+            if (args[0].equals("remove")) { tokens.remove(args[3].toString()); }
+            var result = new ArrayList<String>(); result.add(Integer.toString(before)); result.addAll(tokens);
+            return result;
+        }).when(template).execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(), any(Object[].class));
+        var remoteRegistry = new RealtimeConnectionRegistry(meters, "app-b");
+        var rabbit = mock(RabbitTemplate.class);
+        var localPresence = new PresenceService(new RedisFallback(template, new RealtimeProperties(), clock), clock);
+        var remotePresence = new PresenceService(new RedisFallback(template, new RealtimeProperties(), clock), clock);
+        var local = anotherHandler(dispatcher, registry, localPresence, rabbit, "app-a");
+        var remote = anotherHandler(new RoomWakeupDispatcher(), remoteRegistry, remotePresence, rabbit, "app-b");
+        var teacher = connect(new SessionUser(db.ownerId, "teacher", "TEACHER"));
+        command(teacher, "subscribe", db.roomId, Map.of("afterSeq", "0"));
+        var listener = new PresenceRabbitListener(mapper, new PresenceNotifier(rabbit, mapper, registry,
+                sessions, new RoomAccess(db.jdbc), clock, "app-a"));
+        doAnswer(invocation -> {
+            listener.onMessage(invocation.getArgument(2), mock(com.rabbitmq.client.Channel.class), 1); return null;
+        }).when(rabbit).send(eq(PresenceMessagingConfiguration.EXCHANGE), eq(""), any(org.springframework.amqp.core.Message.class));
+        var old = connect(local, student); var newer = connect(remote, student);
+        command(local, old, "subscribe", db.roomId, Map.of("afterSeq", "0"));
+        command(remote, newer, "subscribe", db.roomId, Map.of("afterSeq", "0"));
+        assertThat(messages(teacher, "presence.changed")).hasSize(1);
+        local.afterConnectionClosed(old.socket, CloseStatus.NORMAL); executor.drain();
+        assertThat(messages(teacher, "presence.changed")).hasSize(1);
+        assertThat(remotePresence.instances(db.roomId, student.userId())).containsExactly("app-b");
+        remote.afterConnectionClosed(newer.socket, CloseStatus.NORMAL); executor.drain();
+        assertThat(messages(teacher, "presence.changed")).extracting(message -> message.at("/payload/online").asBoolean())
+                .containsExactly(true, false);
+        assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM room_event", Integer.class)).isZero();
+        assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM outbox", Integer.class)).isZero();
     }
 
     @ParameterizedTest
@@ -222,6 +269,69 @@ class RoomWebSocketHandlerTest {
         assertThat(last(client).path("type").asText()).isEqualTo("unsubscribed");
         assertThat(dispatcher.activeRooms()).isEmpty();
         assertThat(db.jdbc.queryForObject("SELECT state FROM membership", String.class)).isEqualTo("JOINED");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void concurrentImmediateAcknowledgementsAllowAll3301EventsAcross34Batches() throws Exception {
+        for (int seq = 1; seq <= 3301; seq++) { db.addRawEvent(seq, EventType.ROOM_UPDATED, "{\"room\":{}}"); }
+        var sending = Executors.newFixedThreadPool(2);
+        var acknowledging = Executors.newSingleThreadExecutor();
+        var acknowledged = new CountDownLatch(34);
+        var failure = new AtomicReference<Throwable>();
+        var access = new RoomAccess(db.jdbc);
+        var properties = new RealtimeProperties(); properties.setRedisEnabled(false);
+        var presence = new PresenceService(new RedisFallback(mock(StringRedisTemplate.class), properties, clock), clock);
+        ObjectProvider<RoundStatisticsProvider> provider = mock(ObjectProvider.class);
+        var concurrent = new RoomWebSocketHandler(mapper, sessions, access, new RoomEventRepository(db.jdbc, mapper),
+                catchup, dispatcher, registry, presence, rtc, provider, sending, mock(TaskScheduler.class), clock,
+                "app-a", new RoomSessionRevoker(registry),
+                new PresenceNotifier(mock(RabbitTemplate.class), mapper, registry, sessions, access, clock, "app-a"));
+        try {
+            var client = connect(concurrent, student);
+            client.onMessage = message -> {
+                if (message.path("type").asText().equals("command.ack")) { acknowledged.countDown(); }
+                if (!message.path("type").asText().equals("events.batch")) { return; }
+                var started = new CountDownLatch(1);
+                var ackThread = new AtomicReference<Thread>();
+                acknowledging.submit(() -> {
+                    ackThread.set(Thread.currentThread()); started.countDown();
+                    try {
+                        var ack = new WireEnvelope(1, "ack", UUID.randomUUID().toString(), null, db.roomId,
+                                clock.instant(), mapper.valueToTree(Map.of("throughSeq", message.at("/payload/throughSeq").asText())));
+                        concurrent.handleMessage(client.socket, new TextMessage(mapper.writeValueAsString(ack)));
+                    } catch (Throwable e) { failure.compareAndSet(null, e); }
+                });
+                // Reproduce an ACK already waiting for the connection lock before the sender continues.
+                try {
+                    assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (ackThread.get().getState() != Thread.State.WAITING
+                            && ackThread.get().getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                        Thread.yield();
+                    }
+                    assertThat(ackThread.get().getState()).isIn(Thread.State.WAITING, Thread.State.BLOCKED);
+                } catch (Throwable e) { failure.compareAndSet(null, e); }
+            };
+            var subscribe = new WireEnvelope(1, "subscribe", UUID.randomUUID().toString(), null, db.roomId,
+                    clock.instant(), mapper.valueToTree(Map.of("afterSeq", "0")));
+            concurrent.handleMessage(client.socket, new TextMessage(mapper.writeValueAsString(subscribe)));
+            assertThat(acknowledged.await(20, TimeUnit.SECONDS))
+                    .as("all batches acknowledged; close=%s, asyncFailure=%s, last=%s", client.closed.get(), failure.get(), last(client)).isTrue();
+            assertThat(failure.get()).isNull();
+            assertThat(client.closed.get()).isNull();
+            assertThat(messages(client, "sync.required")).isEmpty();
+            var batches = messages(client, "events.batch");
+            assertThat(batches).hasSize(34);
+            assertThat(batches.stream().mapToInt(batch -> batch.at("/payload/events").size()).sum()).isEqualTo(3301);
+            assertThat(batches.get(33).at("/payload/throughSeq").asText()).isEqualTo("3301");
+            assertThat(messages(client, "command.ack")).hasSize(34);
+            assertThat(client.bytes).allMatch(length -> length <= RoomWebSocketHandler.MAX_FRAME_BYTES);
+        } finally {
+            sending.shutdownNow(); acknowledging.shutdownNow();
+            assertThat(sending.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(acknowledging.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
     }
 
     @Test
@@ -379,7 +489,8 @@ class RoomWebSocketHandlerTest {
         when(socket.isOpen()).thenAnswer(invocation -> open.get());
         doAnswer(invocation -> {
             TextMessage message = invocation.getArgument(0);
-            client.messages.add(mapper.readTree(message.getPayload())); client.bytes.add(message.asBytes().length); return null;
+            var json = mapper.readTree(message.getPayload());
+            client.messages.add(json); client.bytes.add(message.asBytes().length); client.onMessage.accept(json); return null;
         }).when(socket).sendMessage(any());
         doAnswer(invocation -> { client.closed.set(invocation.getArgument(0)); open.set(false); return null; }).when(socket).close(any(CloseStatus.class));
         target.afterConnectionEstablished(socket);
@@ -400,10 +511,17 @@ class RoomWebSocketHandlerTest {
     private RoomWebSocketHandler anotherHandler(RoomWakeupDispatcher remoteDispatcher, RealtimeConnectionRegistry remoteRegistry) {
         var properties = new RealtimeProperties(); properties.setRedisEnabled(false);
         var presence = new PresenceService(new RedisFallback(mock(StringRedisTemplate.class), properties, clock), clock);
+        return anotherHandler(remoteDispatcher, remoteRegistry, presence, mock(RabbitTemplate.class), "app-b");
+    }
+
+    @SuppressWarnings("unchecked")
+    private RoomWebSocketHandler anotherHandler(RoomWakeupDispatcher remoteDispatcher, RealtimeConnectionRegistry remoteRegistry,
+                                               PresenceService presence, RabbitTemplate rabbit, String instanceId) {
         ObjectProvider<RoundStatisticsProvider> provider = mock(ObjectProvider.class);
         return new RoomWebSocketHandler(mapper, sessions, new RoomAccess(db.jdbc), new RoomEventRepository(db.jdbc, mapper),
                 catchup, remoteDispatcher, remoteRegistry, presence, rtc, provider, executor, mock(TaskScheduler.class), clock,
-                "app-b", new RoomSessionRevoker(remoteRegistry));
+                instanceId, new RoomSessionRevoker(remoteRegistry),
+                new PresenceNotifier(rabbit, mapper, remoteRegistry, sessions, new RoomAccess(db.jdbc), clock, instanceId));
     }
 
     private JsonNode last(Client client) { return client.messages.get(client.messages.size() - 1); }
@@ -421,8 +539,9 @@ class RoomWebSocketHandlerTest {
     private static final class Client {
         private final WebSocketSession socket;
         private final GatewaySession context;
-        private final List<JsonNode> messages = new ArrayList<>();
-        private final List<Integer> bytes = new ArrayList<>();
+        private final List<JsonNode> messages = new CopyOnWriteArrayList<>();
+        private final List<Integer> bytes = new CopyOnWriteArrayList<>();
+        private Consumer<JsonNode> onMessage = message -> { };
         private final AtomicReference<CloseStatus> closed = new AtomicReference<>();
         private Client(WebSocketSession socket, GatewaySession context) { this.socket = socket; this.context = context; }
     }

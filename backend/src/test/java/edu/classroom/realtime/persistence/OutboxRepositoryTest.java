@@ -3,6 +3,7 @@ package edu.classroom.realtime.persistence;
 import edu.classroom.realtime.RealtimeDatabase;
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -119,4 +120,75 @@ class OutboxRepositoryTest {
         assertThat(repository.metricsSnapshot().pendingAndClaimed()).isZero();
         assertThat(repository.metricsSnapshot().oldestPendingAgeSeconds()).isZero();
     }
+
+    @Test
+    void claimFixtureCleanupAllowsTwoRunsInOneDatabaseAndPreservesOrdinaryRows() {
+        db.jdbc.execute("ALTER TABLE classroom ADD title VARCHAR(100) DEFAULT 'realtime-outbox-claim-it'");
+        db.jdbc.execute("CREATE TABLE app_user(user_id CHAR(36) PRIMARY KEY, username VARCHAR(64), role VARCHAR(16), password_hash VARCHAR(100))");
+        db.jdbc.execute("CREATE TABLE question_round(room_id CHAR(36))");
+        db.jdbc.execute("CREATE TABLE room_snapshot(room_id CHAR(36) REFERENCES classroom(room_id), through_seq BIGINT)");
+        db.jdbc.update("INSERT INTO app_user VALUES(?,?,'TEACHER','test-only-unused-hash')", db.ownerId, db.ownerId);
+        String ordinaryOwner = UUID.randomUUID().toString();
+        db.jdbc.update("INSERT INTO app_user VALUES(?,?,'TEACHER','ordinary-password-hash')", ordinaryOwner, ordinaryOwner);
+        db.jdbc.update("UPDATE classroom SET owner_id=?,title='原始课堂' WHERE room_id=?", ordinaryOwner, db.roomId);
+        String ordinaryEvent = db.addEvent(1, Instant.now().minusSeconds(30));
+        db.jdbc.update("UPDATE room_event SET event_type='ROOM_UPDATED' WHERE event_id=?", ordinaryEvent);
+        db.jdbc.update("""
+            UPDATE outbox SET next_attempt_at='2000-01-01 00:00:00.000', status='CLAIMED',
+                lease_owner='ordinary-app', lease_until=TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP(3)) WHERE event_id=?
+            """, ordinaryEvent);
+        var legacy = claimFixture();
+        db.jdbc.update("UPDATE classroom SET title='原始课堂' WHERE room_id=?", legacy.room());
+        var legacyClaim = repository.claimBatch("old-run", 1, 30).get(0);
+        assertThat(legacy.ids()).contains(legacyClaim.notification().eventId());
+        OutboxClaimTestData.cleanLegacyRooms(db.jdbc);
+        assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM classroom WHERE room_id=?", Integer.class, legacy.room())).isZero();
+        long baseline = repository.countPendingAndClaimed();
+        assertThat(baseline).isEqualTo(1);
+        var allIds = new HashSet<String>();
+        for (int run = 0; run < 2; run++) {
+            OutboxClaimTestData.cleanLegacyRooms(db.jdbc);
+            var fixture = claimFixture();
+            try {
+                var claims = new java.util.ArrayList<>(repository.claimBatch("app-a", 6, 30));
+                claims.addAll(repository.claimBatch("app-b", 6, 30));
+                assertThat(claims).hasSize(12).extracting(event -> event.notification().eventId())
+                        .containsExactlyInAnyOrderElementsOf(fixture.ids());
+                claims.forEach(event -> assertThat(allIds.add(event.notification().eventId())).isTrue());
+                var stale = claims.get(0);
+                db.jdbc.update("UPDATE outbox SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(3)) WHERE event_id=?",
+                        stale.notification().eventId());
+                var takeover = repository.claimBatch("takeover", 1, 30).get(0);
+                assertThat(takeover.notification().eventId()).isEqualTo(stale.notification().eventId());
+                assertThat(repository.markPublished(stale)).isFalse();
+                assertThat(repository.markFailed(takeover, 1, Instant.now().plusSeconds(10), "CONFIRM_TIMEOUT")).isTrue();
+                assertThat(repository.markPublished(claims.get(1))).isTrue();
+                assertThat(repository.countPendingAndClaimed()).isEqualTo(baseline + 11);
+            } finally { OutboxClaimTestData.cleanRoom(db.jdbc, fixture.room()); }
+            assertThat(repository.countPendingAndClaimed()).isEqualTo(baseline);
+            assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM room_event", Integer.class)).isEqualTo(1);
+            assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM room_snapshot", Integer.class)).isZero();
+            assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM classroom_writer", Integer.class)).isEqualTo(1);
+            assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM classroom", Integer.class)).isEqualTo(1);
+            assertThat(db.status(ordinaryEvent)).isEqualTo("CLAIMED");
+        }
+        assertThat(allIds).hasSize(24);
+    }
+
+    private ClaimFixture claimFixture() {
+        String room = UUID.randomUUID().toString();
+        db.createRoom(room, 12);
+        db.jdbc.update("INSERT INTO room_snapshot VALUES(?,0)", room);
+        var ids = new HashSet<String>();
+        for (int seq = 1; seq <= 12; seq++) {
+            String id = UUID.randomUUID().toString(); ids.add(id);
+            db.jdbc.update("""
+                INSERT INTO room_event VALUES(?,?,?,'ROOM_UPDATED',? FORMAT JSON,1,CURRENT_TIMESTAMP(3),?)
+                """, id, room, seq, "{\"roomId\":\"" + room + "\"}", UUID.randomUUID().toString());
+            db.jdbc.update("INSERT INTO outbox(event_id,next_attempt_at) VALUES(?,'2000-01-01 00:00:00.000')", id);
+        }
+        return new ClaimFixture(room, ids);
+    }
+
+    private record ClaimFixture(String room, java.util.Set<String> ids) { }
 }

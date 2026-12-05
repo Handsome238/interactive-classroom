@@ -8,6 +8,7 @@ import edu.classroom.question.RoundViews;
 import edu.classroom.realtime.application.MissingEventReconciler;
 import edu.classroom.realtime.application.RoomWakeupDispatcher;
 import edu.classroom.realtime.persistence.OutboxRepository;
+import edu.classroom.realtime.persistence.OutboxClaimTestData;
 import edu.classroom.realtime.persistence.OutboxRepository.ClaimedEvent;
 import edu.classroom.realtime.persistence.RoomSequenceRepository;
 import edu.classroom.shared.event.EventAppender;
@@ -44,6 +45,7 @@ class RealtimeMySqlIT extends ClassroomIntegrationSupport {
 
     @Test
     void concurrentClaimsLeaseTakeoverFailureAndMetricsUseRealInnoDb() throws Exception {
+        OutboxClaimTestData.cleanLegacyRooms(jdbc);
         assertThat(jdbc.queryForObject("SELECT VERSION()", String.class)).startsWith("8.");
         assertThat(jdbc.queryForObject("SELECT ENGINE FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='outbox'",
                 String.class)).isEqualToIgnoringCase("InnoDB");
@@ -52,70 +54,75 @@ class RealtimeMySqlIT extends ClassroomIntegrationSupport {
                 AND script IN ('V001__baseline.sql','V101__room_membership_lookup_indexes.sql','V102__published_round_event_lookup.sql')
             """, Integer.class)).isEqualTo(3);
         String room = createRoom(2).path("roomId").asText();
-        long pendingBefore = outbox.countPendingAndClaimed();
-        var expectedIds = new HashSet<String>();
-        for (int i = 0; i < 12; i++) {
-            expectedIds.add(append(room, EventType.ROOM_UPDATED, Map.of("roomId", room)).eventId().toString());
-        }
-        // 仅把本测试记录排到队首，不改变其他集成测试创建的 Outbox。
-        jdbc.update("""
-            UPDATE outbox o JOIN room_event e ON e.event_id=o.event_id
-            SET o.next_attempt_at='2000-01-01 00:00:00.000' WHERE e.room_id=?
-            """, room);
-        jdbc.update("UPDATE room_event SET occurred_at=TIMESTAMPADD(SECOND,-30,CURRENT_TIMESTAMP(3)) WHERE room_id=?", room);
-        var ready = new CountDownLatch(2);
-        var start = new CountDownLatch(1);
-        var pool = Executors.newFixedThreadPool(2);
-        var claims = new ArrayList<ClaimedEvent>();
         try {
-            var first = pool.submit(() -> {
-                ready.countDown(); start.await(); return outbox.claimBatch("app-a", 6, 30);
-            });
-            var second = pool.submit(() -> {
-                ready.countDown(); start.await(); return outbox.claimBatch("app-b", 6, 30);
-            });
-            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
-            start.countDown();
-            var a = first.get(10, TimeUnit.SECONDS);
-            var b = second.get(10, TimeUnit.SECONDS);
-            assertThat(a).hasSizeLessThanOrEqualTo(6).allMatch(event -> event.leaseOwner().equals("app-a"));
-            assertThat(b).hasSizeLessThanOrEqualTo(6).allMatch(event -> event.leaseOwner().equals("app-b"));
-            claims.addAll(a); claims.addAll(b);
-            int remaining = expectedIds.size() - claims.size();
-            if (remaining > 0) {
-                claims.addAll(outbox.claimBatch(a.isEmpty() ? "app-a" : b.isEmpty() ? "app-b" : "app-a", remaining, 30));
+            jdbc.update("UPDATE classroom SET title='realtime-outbox-claim-it' WHERE room_id=?", room);
+            long pendingBefore = outbox.countPendingAndClaimed();
+            var expectedIds = new HashSet<String>();
+            for (int i = 0; i < 12; i++) {
+                expectedIds.add(append(room, EventType.ROOM_UPDATED, Map.of("roomId", room)).eventId().toString());
             }
-            assertThat(claims).hasSize(12);
-            assertThat(claims).extracting(event -> event.notification().eventId())
-                    .doesNotHaveDuplicates().containsExactlyInAnyOrderElementsOf(expectedIds);
-            assertThat(claims).extracting(ClaimedEvent::leaseOwner).contains("app-a", "app-b");
-        } finally {
-            start.countDown(); pool.shutdownNow();
-        }
+            // 仅把本测试记录排到队首，不改变其他集成测试创建的 Outbox。
+            jdbc.update("""
+                UPDATE outbox o JOIN room_event e ON e.event_id=o.event_id
+                SET o.next_attempt_at='2000-01-01 00:00:00.000' WHERE e.room_id=?
+                """, room);
+            jdbc.update("UPDATE room_event SET occurred_at=TIMESTAMPADD(SECOND,-30,CURRENT_TIMESTAMP(3)) WHERE room_id=?", room);
+            var ready = new CountDownLatch(2);
+            var start = new CountDownLatch(1);
+            var pool = Executors.newFixedThreadPool(2);
+            var claims = new ArrayList<ClaimedEvent>();
+            try {
+                var first = pool.submit(() -> {
+                    ready.countDown(); start.await(); return outbox.claimBatch("app-a", 6, 30);
+                });
+                var second = pool.submit(() -> {
+                    ready.countDown(); start.await(); return outbox.claimBatch("app-b", 6, 30);
+                });
+                assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                var a = first.get(10, TimeUnit.SECONDS);
+                var b = second.get(10, TimeUnit.SECONDS);
+                assertThat(a).hasSizeLessThanOrEqualTo(6).allMatch(event -> event.leaseOwner().equals("app-a"));
+                assertThat(b).hasSizeLessThanOrEqualTo(6).allMatch(event -> event.leaseOwner().equals("app-b"));
+                claims.addAll(a); claims.addAll(b);
+                int remaining = expectedIds.size() - claims.size();
+                if (remaining > 0) {
+                    claims.addAll(outbox.claimBatch(a.isEmpty() ? "app-a" : b.isEmpty() ? "app-b" : "app-a", remaining, 30));
+                }
+                assertThat(claims).hasSize(12);
+                assertThat(claims).extracting(event -> event.notification().eventId())
+                        .doesNotHaveDuplicates().containsExactlyInAnyOrderElementsOf(expectedIds);
+                assertThat(claims).extracting(ClaimedEvent::leaseOwner).contains("app-a", "app-b");
+            } finally {
+                start.countDown(); pool.shutdownNow();
+            }
 
-        var stale = claims.stream().filter(event -> event.leaseOwner().equals("app-a")).findFirst().orElseThrow();
-        String staleId = stale.notification().eventId();
-        jdbc.update("UPDATE outbox SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(3)) WHERE event_id=?", staleId);
-        var takeover = outbox.claimBatch("app-b", 1, 30).get(0);
-        assertThat(takeover.notification().eventId()).isEqualTo(staleId);
-        assertThat(outbox.markPublished(stale)).isFalse();
-        assertThat(outbox.markFailed(stale, 1, Instant.now().plusSeconds(1), "BROKER_NACK")).isFalse();
-        assertThat(outbox.isLeaseActive(takeover)).isTrue();
-        Instant retryAt = Instant.now().truncatedTo(ChronoUnit.MILLIS).plusSeconds(10);
-        assertThat(outbox.markFailed(takeover, 1, retryAt, "CONFIRM_TIMEOUT")).isTrue();
-        var failed = jdbc.queryForMap("SELECT status,attempts,next_attempt_at,lease_owner,lease_until,last_error_code FROM outbox WHERE event_id=?", staleId);
-        assertThat(failed.get("status")).isEqualTo("PENDING");
-        assertThat(failed.get("attempts")).isEqualTo(1);
-        assertThat(((Timestamp) failed.get("next_attempt_at")).toInstant()).isEqualTo(retryAt);
-        assertThat(failed.get("lease_owner")).isNull(); assertThat(failed.get("lease_until")).isNull();
-        assertThat(failed.get("last_error_code")).isEqualTo("CONFIRM_TIMEOUT");
-        var snapshot = outbox.metricsSnapshot();
-        assertThat(snapshot.pendingAndClaimed()).isEqualTo(pendingBefore + 12);
-        assertThat(snapshot.oldestPendingAgeSeconds()).isGreaterThanOrEqualTo(29);
-        var published = claims.stream().filter(event -> !event.notification().eventId().equals(staleId)).findFirst().orElseThrow();
-        assertThat(outbox.markPublished(published)).isTrue();
-        assertThat(jdbc.queryForObject("SELECT status FROM outbox WHERE event_id=?", String.class, published.notification().eventId())).isEqualTo("PUBLISHED");
-        assertThat(outbox.metricsSnapshot().pendingAndClaimed()).isEqualTo(pendingBefore + 11);
+            var stale = claims.stream().filter(event -> event.leaseOwner().equals("app-a")).findFirst().orElseThrow();
+            String staleId = stale.notification().eventId();
+            jdbc.update("UPDATE outbox SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(3)) WHERE event_id=?", staleId);
+            var takeover = outbox.claimBatch("app-b", 1, 30).get(0);
+            assertThat(takeover.notification().eventId()).isEqualTo(staleId);
+            assertThat(outbox.markPublished(stale)).isFalse();
+            assertThat(outbox.markFailed(stale, 1, Instant.now().plusSeconds(1), "BROKER_NACK")).isFalse();
+            assertThat(outbox.isLeaseActive(takeover)).isTrue();
+            Instant retryAt = Instant.now().truncatedTo(ChronoUnit.MILLIS).plusSeconds(10);
+            assertThat(outbox.markFailed(takeover, 1, retryAt, "CONFIRM_TIMEOUT")).isTrue();
+            var failed = jdbc.queryForMap("SELECT status,attempts,next_attempt_at,lease_owner,lease_until,last_error_code FROM outbox WHERE event_id=?", staleId);
+            assertThat(failed.get("status")).isEqualTo("PENDING");
+            assertThat(failed.get("attempts")).isEqualTo(1);
+            assertThat(((Timestamp) failed.get("next_attempt_at")).toInstant()).isEqualTo(retryAt);
+            assertThat(failed.get("lease_owner")).isNull(); assertThat(failed.get("lease_until")).isNull();
+            assertThat(failed.get("last_error_code")).isEqualTo("CONFIRM_TIMEOUT");
+            var snapshot = outbox.metricsSnapshot();
+            assertThat(snapshot.pendingAndClaimed()).isEqualTo(pendingBefore + 12);
+            assertThat(snapshot.oldestPendingAgeSeconds()).isGreaterThanOrEqualTo(29);
+            var published = claims.stream().filter(event -> !event.notification().eventId().equals(staleId)).findFirst().orElseThrow();
+            assertThat(outbox.markPublished(published)).isTrue();
+            assertThat(jdbc.queryForObject("SELECT status FROM outbox WHERE event_id=?", String.class, published.notification().eventId())).isEqualTo("PUBLISHED");
+            assertThat(outbox.metricsSnapshot().pendingAndClaimed()).isEqualTo(pendingBefore + 11);
+        } finally {
+            OutboxClaimTestData.cleanRoom(jdbc, room);
+        }
     }
 
     @Test

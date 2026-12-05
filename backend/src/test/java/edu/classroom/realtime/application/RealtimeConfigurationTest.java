@@ -2,6 +2,7 @@ package edu.classroom.realtime.application;
 
 import edu.classroom.realtime.api.RoomEventRabbitListener;
 import edu.classroom.realtime.api.RtcRabbitListener;
+import edu.classroom.realtime.api.PresenceRabbitListener;
 import edu.classroom.infrastructure.messaging.MessagingConfiguration;
 import edu.classroom.realtime.domain.OutboxMetricsSnapshot;
 import edu.classroom.realtime.domain.OutboxNotification;
@@ -45,9 +46,11 @@ class RealtimeConfigurationTest {
         assertTimeout(Duration.ofSeconds(10), () -> new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(RabbitAutoConfiguration.class))
                 .withUserConfiguration(RealtimeSchedulingConfiguration.class, MessagingConfiguration.class,
-                        RoomWakeupDispatcher.class, RoomEventRabbitListener.class, RtcRabbitListener.class, OutboxPublisher.class)
+                        RoomWakeupDispatcher.class, RoomEventRabbitListener.class, RtcRabbitListener.class, PresenceRabbitListener.class,
+                        PresenceMessagingConfiguration.class, OutboxPublisher.class)
                 .withBean(OutboxRepository.class, () -> repository)
                 .withBean(RtcSignalingRelay.class, () -> mock(RtcSignalingRelay.class))
+                .withBean(PresenceNotifier.class, () -> mock(PresenceNotifier.class))
                 .withBean(ObjectMapper.class, () -> new ObjectMapper().findAndRegisterModules())
                 .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
                 .withPropertyValues("app.instance-id=app-no-mq", "app.realtime.reconciler-enabled=false",
@@ -59,7 +62,7 @@ class RealtimeConfigurationTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     var registry = context.getBean(RabbitListenerEndpointRegistry.class);
-                    assertThat(registry.getListenerContainers()).hasSize(2).allSatisfy(container -> {
+                    assertThat(registry.getListenerContainers()).hasSize(3).allSatisfy(container -> {
                         assertThat(container.isRunning()).isTrue();
                         assertThat(((org.springframework.amqp.rabbit.listener.AbstractMessageListenerContainer) container)
                                 .getAcknowledgeMode()).isEqualTo(AcknowledgeMode.MANUAL);
@@ -77,13 +80,14 @@ class RealtimeConfigurationTest {
         new ApplicationContextRunner()
                 .withUserConfiguration(RealtimeSchedulingConfiguration.class, OutboxPublisher.class,
                         MissingEventReconciler.class, RoomEventRabbitListener.class, OutboxRepository.class,
-                        RoomSequenceRepository.class, RoomWakeupDispatcher.class)
+                        RoomSequenceRepository.class, RoomWakeupDispatcher.class, RtcRabbitListener.class, PresenceRabbitListener.class)
                 .withBean(JdbcTemplate.class, () -> jdbc)
                 .withPropertyValues("app.realtime.outbox-enabled=false", "app.realtime.rabbit-listener-enabled=false",
                         "app.realtime.reconciler-enabled=false", "app.realtime.heartbeat-check-enabled=false")
                 .run(context -> {
                     assertThat(context).hasNotFailed().hasSingleBean(RealtimeProperties.class)
                             .doesNotHaveBean(OutboxPublisher.class).doesNotHaveBean(RoomEventRabbitListener.class)
+                            .doesNotHaveBean(RtcRabbitListener.class).doesNotHaveBean(PresenceRabbitListener.class)
                             .doesNotHaveBean(MissingEventReconciler.class).doesNotHaveBean(ThreadPoolTaskScheduler.class)
                             .doesNotHaveBean("org.springframework.context.annotation.internalScheduledAnnotationProcessor");
                     var properties = context.getBean(RealtimeProperties.class);
