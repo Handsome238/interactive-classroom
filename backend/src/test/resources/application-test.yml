@@ -24,6 +24,8 @@ app:
     reconciler-enabled: false
     heartbeat-check-enabled: false
     redis-enabled: false
+  replay:
+    snapshot-enabled: false
   allowed-origins: https://localhost:8443
   management:
     password: test-only-management-password
