@@ -90,6 +90,12 @@ app:
     outbox-lease-seconds: 15
     outbox-poll-ms: 50
     reconcile-ms: 2000
+  replay:
+    # 历史快照只追加：累计 200 个事件或关键状态切换后补充生成，供回放定位。
+    snapshot-enabled: ${REPLAY_SNAPSHOT_ENABLED:true}
+    snapshot-interval-events: 200
+    snapshot-scan-ms: 2000
+    snapshot-batch: 50
   allowed-origins: ${APP_ALLOWED_ORIGINS:https://localhost:8443}
   management:
     username: ${MANAGEMENT_USER:monitor}
