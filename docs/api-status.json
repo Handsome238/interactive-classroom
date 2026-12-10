@@ -22,12 +22,12 @@
   {
     "id": "API_05",
     "owner": "G",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   },
   {
     "id": "API_06",
     "owner": "G",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   },
   {
     "id": "API_07",
@@ -207,22 +207,22 @@
   {
     "id": "API_42",
     "owner": "G",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   },
   {
     "id": "API_43",
     "owner": "G",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   },
   {
     "id": "API_44",
     "owner": "G",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   },
   {
     "id": "API_45",
     "owner": "G",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   },
   {
     "id": "API_46",

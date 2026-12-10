@@ -9,10 +9,10 @@
 - C 已完成 Outbox 发布器、RabbitMQ 扇出、2 秒补偿、WebSocket `/ws/v1`、事件投影、API-41、背压 `4408` 与限流降级，并接入 A 的 `RoomPresence` 与撤权关闭；详见 [C 成员交接说明](c-member-handoff.md)。
 - D 在 `interaction` 完成举手与互动状态机；媒体超时继续原 callId 的文字互动，RTC 信令与 C 对接。
 - E/F 已有可运行的登录页面、角色路由、共享请求层和类型；继续完成各业务工作区。
-- G 接续知识点、诊断、配对比较、历史快照生成和回放；API-22 已提供当前用户视图与一致性 throughSeq，序号 0 的初始快照已随课堂创建保存。
+- G 已完成知识点目录、知识点诊断、二次测验配对比较、历史快照生成与回放定位（API-05/06/42/43/44/45）；快照生成与回放重建共用同一事件→状态函数，详见 [G 成员交接说明](g-member-handoff.md)。
 - H 已有 Compose、健康探针、镜像锁和 CI 框架；继续实现真实指标、压测和故障证据。
 
-A 的 HTTP 与数据库行为及 C 的实时基线已完成本地测试，并已接入登录限流、WebSocket 退出/到期撤销与成员变更退订；其他成员接上业务后进行完整系统验收。
+A 的 HTTP 与数据库行为、C 的实时基线与 G 的诊断/回放已完成本地测试，并已接入登录限流、WebSocket 退出/到期撤销与成员变更退订；其他成员接上业务后进行完整系统验收。
 
 ## HTTP 接口
 
@@ -22,8 +22,8 @@ A 的 HTTP 与数据库行为及 C 的实时基线已完成本地测试，并已
 | API-02 | POST `/auth/login` | 登录 | A | 已实现（HTTP验证） |
 | API-03 | POST `/auth/logout` | 退出登录 | A | 已实现（HTTP验证） |
 | API-04 | GET `/auth/me` | 读取当前身份 | A | 已实现（HTTP验证） |
-| API-05 | GET `/knowledge-points` | 列出知识点 | G | 待实现 |
-| API-06 | POST `/knowledge-points` | 创建知识点 | G | 待实现 |
+| API-05 | GET `/knowledge-points` | 列出知识点 | G | 已实现（MySQL验证） |
+| API-06 | POST `/knowledge-points` | 创建知识点 | G | 已实现（MySQL验证） |
 | API-07 | GET `/questions` | 查询题库 | B | 待实现 |
 | API-08 | POST `/questions` | 创建题目 | B | 待实现 |
 | API-09 | GET `/questions/{questionId}` | 读取题目版本 | B | 待实现 |
@@ -59,10 +59,10 @@ A 的 HTTP 与数据库行为及 C 的实时基线已完成本地测试，并已
 | API-39 | GET `/rooms/{roomId}/calls/{callId}/rtc-config` | 获取短期媒体连接配置 | D | 待实现 |
 | API-40 | POST `/rooms/{roomId}/calls/{callId}/messages` | 发送连麦文字 | D | 待实现 |
 | API-41 | GET `/rooms/{roomId}/events` | 按游标补齐课堂事件 | C | 基础已实现 |
-| API-42 | GET `/rooms/{roomId}/replay` | 打开课堂回放 | G | 待实现 |
-| API-43 | GET `/rooms/{roomId}/replay/snapshot` | 定位回放快照 | G | 待实现 |
-| API-44 | GET `/rooms/{roomId}/diagnostics` | 读取知识点诊断 | G | 待实现 |
-| API-45 | GET `/rooms/{roomId}/rounds/{roundId}/comparison` | 读取二次测验比较 | G | 待实现 |
+| API-42 | GET `/rooms/{roomId}/replay` | 打开课堂回放 | G | 已实现（MySQL验证） |
+| API-43 | GET `/rooms/{roomId}/replay/snapshot` | 定位回放快照 | G | 已实现（MySQL验证） |
+| API-44 | GET `/rooms/{roomId}/diagnostics` | 读取知识点诊断 | G | 已实现（MySQL验证） |
+| API-45 | GET `/rooms/{roomId}/rounds/{roundId}/comparison` | 读取二次测验比较 | G | 已实现（MySQL验证） |
 | API-46 | GET `/rooms/{roomId}/observability` | 读取课堂演示看板 | H | 待实现 |
 | API-47 | POST `/rooms/{roomId}/telemetry` | 上报端到端观测样本 | H | 待实现 |
 

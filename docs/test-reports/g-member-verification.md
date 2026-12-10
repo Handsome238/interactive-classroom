@@ -1,0 +1,51 @@
+# G 模块验证记录
+
+日期：2026-12-10。环境：Windows、JDK 21.0.6（`pom.xml` 的 enforcer 目标为 17，本机以 `-Denforcer.skip=true` 运行）、Maven 3.9（IDE 自带）、MySQL Community Server 8.0.46。集成测试使用专用库 `classroom_it`，Flyway 执行 V001、V101、V102；G 未新增迁移。
+
+## 后端结果
+
+执行 `mvnw -B -ntp -Pintegration verify` 完整套件：**166 项单元测试 + 58 项真实 MySQL 集成测试全部通过，0 失败、0 跳过**。其中 G 新增 20 项单元测试和 19 项集成测试。报告位于 `backend/target/surefire-reports` 和 `backend/target/failsafe-reports`。
+
+| 测试类 | 数量 | 验证内容 |
+|---|---:|---|
+| DiagnosisRulesTest | 8 | 0/4/5 份样本边界、59/60/79/80% 阈值、空分母、百分比格式、非法计数 |
+| RetestCalculatorTest | 6 | 无共同样本时三个比率为 null、共同样本正确率与百分点、下降与持平、小数位、解释长度 |
+| RoomStateApplierTest | 6 | 开题成为进行中轮次、答案推进状态、截止/公布的状态与版本、省略 `isCorrect` 时按冻结答案重算、邀请使举手离开队列、撤销举手、文字顺序、缺少基线轮次时报错 |
+| KnowledgePointIT | 6 | 创建/列表/同键重放、同教师同名冲突、跨教师隔离、描述缺省、学生与非法字段拒绝、按名称排序 |
+| DiagnosticsIT | 5 | 4 份样本仍 INSUFFICIENT、未公布轮次不计入、5 份 80% 为 STABLE、空课堂返回空列表、推荐题筛选与排序、越权 |
+| RetestComparisonIT | 3 | 共同样本配对与百分点、无共同样本、六类非法二次测验与越权 |
+| ReplayIT | 5 | 回放清单字段、公布前/后学生可见性、回放重建与快照/实时视图一致、序号 0 投影、越界与格式错误、KICKED/LEFT 访问权 |
+
+## 用例映射
+
+| 计划书/接口文档用例 | 覆盖位置 |
+|---|---|
+| T11 诊断边界（0、4、5 份样本及 59/60/79/80%） | `DiagnosisRulesTest`（全部 8 项）+ `DiagnosticsIT.fewerThanFiveSamplesStayInsufficient...`、`fiveSamplesAtEightyPercentAreStable` |
+| I14 空分母返回 null、阈值精确归类 | 同上，含 `emptySampleIsInsufficientWithNullRate...`、`fiftyNinePercentReviewsButSixtyConsolidates` |
+| I15 只有部分学生两次均作答 | `RetestCalculatorTest` + `RetestComparisonIT.comparesOnlyStudentsWhoAnsweredBothRounds`（5 人中 2 人配对，0%→100%，+100 个百分点） |
+| T12 回放重建与同序号快照一致 | `ReplayIT.rebuildFromInitialSequenceMatchesStoredSnapshotAndLiveView`：同一课堂分别用“序号 0 + 全量事件”和“持久快照”投影，与 API-22 实时视图逐字段比较（去掉 `generatedAt`） |
+| I16 公布前后答案可见性 | `ReplayIT.snapshotBeforeRevealHidesTheSolutionFromStudentsAndRevealExposesIt`：CLOSED 时学生 `solution`、`isCorrect`、`statistics` 均为 null；REVEALED 后可见 |
+| 权限隔离 | `KnowledgePointIT`（学生 403、跨教师隔离）、`DiagnosticsIT`（非拥有者 403）、`ReplayIT`（KICKED 403、LEFT 允许回放） |
+| 契约一致性 | `node tools/check-contract.mjs` 通过：47 项接口、引用、幂等/CSRF 声明、负责人与交接表一致 |
+
+一致性测试的具体做法：课堂依次写入 `ROOM_STARTED`、`ROUND_OPENED`、两条 `ANSWER_ACCEPTED`、一条 `HAND_RAISED`、`ROUND_CLOSED`、`ROUND_REVEALED`。此时只有序号 0 的初始快照，`RoomStateService.replayFromInitial` 必须完全靠事件重建；随后 `ReplaySnapshotService.generate` 写入 headSeq 快照，`ReplayService.locate` 返回该快照。三份投影（重建、快照、API-22 实时视图）在教师与学生两个视角下逐字段相等，重复生成返回 `false`。
+
+## 配置与运行说明
+
+- 本机没有 Docker，集成测试通过已有 MySQL 提供 `classroom_it` 库运行；命令与 CI 相同：
+  ```powershell
+  $env:CLASSROOM_TEST_DB_URL = 'jdbc:mysql://127.0.0.1:3306/classroom_it?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true'
+  $env:CLASSROOM_TEST_DB_USER = '<测试账号>'
+  $env:CLASSROOM_TEST_DB_PASSWORD = '<测试密码>'
+  cd backend; .\mvnw.cmd -B -ntp -Pintegration verify
+  ```
+- JDK 21 下 Mockito 的内联 mock maker 需要显式代理，否则 `AuthControllerTest`、`RoomPresenceTest` 等既有用例在初始化阶段就会失败（与业务代码无关）。本机用 `-DargLine=-javaagent:byte-buddy-agent-<version>.jar` 运行；CI 使用 JDK 17，不需要该参数。
+- `app.replay.snapshot-enabled=false`（`application-test.yml` 中的测试配置）只关闭周期扫描；`ReplaySnapshotService.generate` 由测试直接调用，`ReplayIT` 仍覆盖生成路径。
+- 前端未改动，OpenAPI 未变更，`src/shared/api/generated.ts` 不需要重新生成。当前工作副本没有 `node_modules`，因此本轮未执行 `npm run api:check` 与 `npm run build`；CI 的对应作业沿用原有流水线。
+
+## 未覆盖与边界
+
+1. **事件保留窗口清理**：`CURSOR_EXPIRED` 分支已实现，但本轮没有构造“事件被裁剪”的数据库状态，因此没有实测样本；清理作业需要先生成覆盖边界的快照，属于后续工作。
+2. **双实例回放**：回放与诊断是只读 HTTP 接口，共享数据库；本轮没有在 app-a/app-b 各连一次验证，因为 C 的双实例 IT 已覆盖会话与事件链路，G 的查询不依赖实例本地状态。
+3. **规模**：测试数据为 2～5 名学生的小课堂；“200 人、十余轮”的快照体积与生成耗时只在设计上评估，未纳入本轮测量（属 H 的性能验收）。
+4. **B/D 接线**：诊断、比较与回放读取契约表与真实事件，测试夹具 `ReplayFixtures` 只建数据、不注册替代接口；B/D 完成后无需修改 G 的代码，但需要保持事件 payload 字段与 [G 成员交接说明](../g-member-handoff.md) 中列出的形状一致。
