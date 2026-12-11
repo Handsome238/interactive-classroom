@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import WorkspaceShell from '../../shared/components/WorkspaceShell.vue'
+import { currentUser } from '../../shared/session'
+import InteractionPanel from '../interaction/InteractionPanel.vue'
 import MemberList from './components/MemberList.vue'
 import RoomSettingsForm from './components/RoomSettingsForm.vue'
 import { ROOM_STATE_LABEL, ROUND_STATE_LABEL, formatDateTime } from './state/labels'
@@ -40,9 +42,10 @@ let copyTimer: number | undefined
 const title = computed(() => room.value?.title ?? '课堂控制台')
 const activeRound = computed(() => snapshot.value?.activeRound ?? null)
 const presenceSampleAt = computed(() => members.value[0]?.presenceObservedAt ?? null)
+const joinedStudents = computed(() => members.value.filter(member => member.membershipState === 'JOINED').map(member => member.user))
 
 watch(sessionExpired, expired => {
-  if (expired) void router.push('/login')
+  if (expired) interactionClosed(4401)
 })
 
 onBeforeUnmount(() => {
@@ -56,6 +59,11 @@ onMounted(() => {
 async function refresh() {
   await store.load()
   if (room.value) await store.loadMembers()
+}
+
+function interactionClosed(code: number) {
+  if (code === 4401) currentUser.value = null
+  void router.replace(code === 4401 ? '/login' : '/teacher')
 }
 
 async function startClass() {
@@ -187,6 +195,17 @@ async function copyJoinCode() {
         />
       </section>
 
+      <InteractionPanel
+        v-if="currentUser"
+        :room-id="roomId"
+        :user-id="currentUser.userId"
+        :students="joinedStudents"
+        :relay-only="route.query.rtcRelayOnly === '1'"
+        role="TEACHER"
+        @members-changed="store.loadMembers()"
+        @closed="interactionClosed"
+      />
+
       <section class="panel">
         <h2>当前轮次</h2>
         <template v-if="activeRound">
@@ -207,11 +226,9 @@ async function copyJoinCode() {
         <h2>后续接入</h2>
         <ul class="todo">
           <li>发布、截止、公布与实时统计（B 的 API-23～32）</li>
-          <li>举手队列、点名邀请与连麦（D 的 API-33～40）</li>
           <li>知识点诊断与二次测验（G 的 API-44/45）</li>
           <li>演示看板（H 的 API-46）与课堂回放（G 的 API-42/43）</li>
         </ul>
-        <p class="muted note">本页已安装快照序号 {{ throughSeq }}；事件订阅将从该序号继续，断线恢复按同一序号补齐。</p>
       </section>
     </template>
   </WorkspaceShell>
@@ -241,5 +258,4 @@ dd { margin: 6px 0 0; font-size: 1.1rem; font-weight: 600; }
 .confirm-end { margin-top: 8px; }
 .round-head { display: flex; align-items: center; gap: 12px; font-size: 1.05rem; }
 .todo { margin: 0; padding-left: 20px; color: #4a6269; }
-.note { margin: 16px 0 0; font-size: .85rem; }
 </style>

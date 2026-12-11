@@ -80,6 +80,10 @@ management:
           include: readinessState,db
 app:
   instance-id: ${INSTANCE_ID:app-local}
+  rtc:
+    stun-urls: ${APP_RTC_STUN_URLS:}
+    turn-urls: ${APP_RTC_TURN_URLS:}
+    turn-secret: ${TURN_SECRET:}
   realtime:
     outbox-enabled: true
     rabbit-listener-enabled: true

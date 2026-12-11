@@ -8,6 +8,8 @@
 
 已完成前后端基础工程，以及 A 的登录与共享会话、课堂管理、成员管理、开课结课和一致性恢复快照。课堂写入、事件、Outbox 与幂等结果在同一事务提交。其他模块按 [47 项接口与模块交接表](docs/module-handoffs.md) 继续实现；A 的组件用法和联调入口见 [A 成员交接说明](docs/a-member-handoff.md)。
 
+师生可在课堂页面使用共用的互动面板举手、点名、语音和文字交流。验证步骤见 [互动验收](docs/testing.md#举手连麦与互动恢复)。
+
 ## 本地运行
 
 环境：Git、JDK 17、Node 24、Docker Compose v2。Maven 使用仓库内的 Wrapper；Windows 使用 Docker Desktop 的 Linux 容器。

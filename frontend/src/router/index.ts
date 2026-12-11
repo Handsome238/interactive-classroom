@@ -3,6 +3,7 @@ import LoginPage from '../features/auth/LoginPage.vue'
 import TeacherHome from '../features/teacher/TeacherHome.vue'
 import RoomConsolePage from '../features/teacher/RoomConsolePage.vue'
 import StudentHome from '../features/student/StudentHome.vue'
+import StudentRoomPage from '../features/student/StudentRoomPage.vue'
 import { currentUser, restoreSession } from '../shared/session'
 export const router = createRouter({ history: createWebHistory(), routes: [
   { path: '/', redirect: '/login' },
@@ -10,6 +11,7 @@ export const router = createRouter({ history: createWebHistory(), routes: [
   { path: '/teacher', component: TeacherHome, meta: { role: 'TEACHER' } },
   { path: '/teacher/rooms/:roomId', component: RoomConsolePage, meta: { role: 'TEACHER' } },
   { path: '/student', component: StudentHome, meta: { role: 'STUDENT' } },
+  { path: '/student/rooms/:roomId', name: 'student-room', component: StudentRoomPage, meta: { role: 'STUDENT' } },
   { path: '/:pathMatch(.*)*', redirect: '/login' },
 ] })
 router.beforeEach(async to => {

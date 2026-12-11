@@ -22,6 +22,9 @@ x-app: &app
     SEED_ENABLED: ${SEED_ENABLED:-false}
     SEED_TEACHER_PASSWORD: ${SEED_TEACHER_PASSWORD:-}
     SEED_STUDENT_PASSWORD: ${SEED_STUDENT_PASSWORD:-}
+    TURN_SECRET: ${TURN_SECRET:-}
+    APP_RTC_TURN_URLS: ${APP_RTC_TURN_URLS:-}
+    APP_RTC_STUN_URLS: ${APP_RTC_STUN_URLS:-}
   depends_on:
     mysql: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -107,7 +110,7 @@ services:
       dockerfile: frontend/Dockerfile
     restart: unless-stopped
     ports: ["${HTTPS_PORT:-8443}:443"]
-    volumes: [tls-certs:/etc/nginx/certs:ro]
+    volumes: ["${CLASSROOM_TLS_CERTS:-tls-certs}:/etc/nginx/certs:ro"]
     depends_on:
       app-a: { condition: service_healthy }
       app-b: { condition: service_healthy }

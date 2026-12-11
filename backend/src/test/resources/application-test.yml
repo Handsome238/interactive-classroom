@@ -18,6 +18,8 @@ spring:
   rabbitmq:
     password: test-only-rabbit-password
 app:
+  interaction:
+    deadline-sweep-enabled: false
   realtime:
     outbox-enabled: false
     rabbit-listener-enabled: false

@@ -33,7 +33,7 @@ features/teacher/
 
 已接入 A 的课堂与成员接口（API-12～22）：课堂列表与建课；控制台读取课堂与一致性快照、安装 `throughSeq`；课堂信息修改、开始/结束课堂（均带 `expectedVersion`）；成员分页、在线采样与移出。
 
-题库、轮次、统计、举手连麦、诊断、看板和回放等待 B/D/G/H 的接口合并后按步骤接入。验证记录见 [docs/test-reports/e-member-step2.md](../../../../docs/test-reports/e-member-step2.md)。
+课堂控制台使用师生共用的互动面板处理举手队列、点名、语音和文字。题库、轮次、统计、诊断、看板和回放随 B/G/H 的接口接入。验证记录见 [docs/test-reports/e-member-step2.md](../../../../docs/test-reports/e-member-step2.md)。
 
 ## 检查
 

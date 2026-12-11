@@ -51,11 +51,43 @@ powershell -File tools/fault-app.ps1 -Instance app-a -Action start
 
 脚本仅操作 app-a/app-b，不删除容器数据卷。当前可验证剩余节点继续读取共享 HTTP 会话、课堂状态与当前快照；完整的课堂续课演示还需 C/F 的 WebSocket 补齐与 B 的答案接口。G 的历史快照与回放接口（API-42/43）已可用，可在故障恢复后定位到同一课堂序号并核对状态。
 
-## 语音环境
+## 举手、连麦与互动恢复
 
-D 接入 RTC 后，设置 `.env` 的 `TURN_EXTERNAL_IP` 为客户端能够访问的主机地址，`TURN_REALM` 与实际域名一致，执行 `docker compose --profile media up -d turn`。开放 3478 TCP/UDP 和 49160～49200 UDP；云主机还需相应安全组和 NAT 配置。
+### 启动验收环境
 
-基线 TURN 配置提供 UDP/TCP 中继，`rtc-config` 不能返回未配置的 `turns:` 地址。需要 TLS 中继时由 D/H 配置 TURN 证书和 5349，再更新部署说明与返回地址。共享密钥只留在后端/部署环境，浏览器拿 10 分钟短期凭证。
+在部署主机运行 `node tools/init-env.mjs`，再修改本地 `.env`。下面的域名和 IP 仅用于说明格式，部署时填实际地址。
+
+```dotenv
+HTTPS_PORT=8443
+APP_ALLOWED_ORIGINS=https://classroom.example.org:8443
+CLASSROOM_TLS_CERTS=/absolute/path/to/classroom-certs
+TURN_EXTERNAL_IP=203.0.113.10
+TURN_REALM=classroom.example.org
+APP_RTC_TURN_URLS=turn:classroom.example.org:3478?transport=udp,turn:classroom.example.org:3478?transport=tcp
+```
+
+`CLASSROOM_TLS_CERTS` 指向 HTTPS 证书目录。将域名对应的可信证书链和私钥分别命名为 `localhost.crt` 和 `localhost.key`。本机使用 `https://localhost:8443` 时可留空，继续使用 Compose 生成的证书。两个后端和 coturn 从同一 `.env` 读取 `TURN_SECRET`，浏览器只取得 10 分钟短期凭证。
+
+部署主机需要开放网页入口、TURN 监听端口 3478 TCP/UDP 和中继端口 49160～49200 UDP。主机在 NAT 后时，保持中继端口一对一映射。`TURN_EXTERNAL_IP` 填浏览器可达的 IPv4 地址。当前配置支持 `turn:`，开启 `turns:` 前还需配置 TURN 自己的证书和端口。 [coturn 配置参考](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
+
+```powershell
+docker compose --profile media up -d --build --wait --wait-timeout 240
+docker compose --profile media ps
+```
+
+### 不同网络连麦
+
+1. 教师和学生用两台设备登录同一 HTTPS 入口，分别接入不同网络，例如校园网和手机热点。教师开课后，学生输入加入码。在两端的课堂页面加上 `?rtcRelayOnly=1`，用来要求音频走中继。
+2. 学生举手，教师确认收到后从队列发出邀请，学生接受。两端允许使用麦克风，各说一句约定好的短语，确认对方能听清。两端均应显示通话中，音频面板的 `data-rtc-path` 应为 `relay`。也可在 Chromium 的 `chrome://webrtc-internals` 检查已选路径的候选类型和双向音频字节数。
+3. 结束通话后确认双方状态清空且能重新邀请。再拒绝一次麦克风权限，确认双方可在原互动中继续发文字，教师可以在同一课堂接着完成互动。
+
+记录两端网络类型、通话状态、选中的候选类型和双向听音结果。同机浏览器可以检查中继配置和界面，跨网络验收使用两条实际网络。保存格式化后的结果即可，浏览器的原始通话诊断可能包含临时凭证及网络地址。
+
+### 关闭一个后台实例后恢复互动
+
+1. 在已经开课的课堂完成文字互动并保留一条双方可见的消息。再单独重复一次仅有学生保持举手的场景。保留浏览器开发者工具的网络记录，从 `/ws/v1` 的 `server.hello` 查看当前 `instanceId`。
+2. 在部署主机执行 `docker compose stop app-a`。若被观察的浏览器连接到 `app-b`，本轮改为关闭 `app-b`。从发起关闭开始计时。浏览器应自动收到来自另一实例的 `server.hello`，并在 30 秒内恢复当前页面。观察端无需刷新或重新登录。
+3. 在文字场景中确认仍是同一 `callId`、旧消息不重复出现且双方可再发一条消息，随后正常结束互动。在举手场景中确认教师仍能看到原等待项，学生仍能撤回。记录故障前后实例、恢复耗时、互动标识和观察结果。每轮用 `docker compose start app-a` 或 `docker compose start app-b` 恢复被关闭的实例，确认两个实例正常后再进行下一轮。
 
 ## 功能与性能验收交接
 

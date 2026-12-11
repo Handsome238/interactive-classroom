@@ -65,6 +65,86 @@ class TwoNodeClassroomIT extends MySqlIntegrationSupport {
         }
     }
 
+    @Test void interactionStateAndEventCursorSurviveLossOfTheWritingNode() throws Exception {
+        var database = new HashMap<String,Object>();
+        database((name, value) -> database.put(name, value.get()));
+        try (var first = start("a-interaction-test", database); var second = start("b-interaction-test", database)) {
+            int a = first.getWebServer().getPort(), b = second.getWebServer().getPort();
+            var teacher = new Client(first.getBean(ObjectMapper.class));
+            var student = new Client(first.getBean(ObjectMapper.class));
+            var waitingStudent = new Client(first.getBean(ObjectMapper.class));
+            String password = "only-for-two-node-interaction";
+            teacher.login(a, b, seedUser(first, "TEACHER", password), password);
+            var studentIdentity = student.login(b, a, seedUser(first, "STUDENT", password), password);
+            waitingStudent.login(a, b, seedUser(first, "STUDENT", password), password);
+
+            var room = teacher.send(a, "POST", "/rooms", Map.of("title", "互动故障恢复", "capacity", 2), UUID.randomUUID(), 201);
+            String path = "/rooms/" + room.path("roomId").asText();
+            var joinInput = Map.of("joinCode", room.path("joinCode").asText());
+            student.send(b, "POST", "/memberships", joinInput, UUID.randomUUID(), 200);
+            waitingStudent.send(a, "POST", "/memberships", joinInput, UUID.randomUUID(), 200);
+            teacher.send(b, "POST", path + "/start", Map.of("expectedVersion", 1), UUID.randomUUID(), 200);
+
+            var raiseKey = UUID.randomUUID();
+            var selectedHand = student.send(a, "POST", path + "/hands", null, raiseKey, 201);
+            assertThat(student.send(b, "POST", path + "/hands", null, raiseKey, 200)).isEqualTo(selectedHand);
+            var waitingHand = waitingStudent.send(b, "POST", path + "/hands", null, UUID.randomUUID(), 201);
+            var queue = teacher.send(b, "GET", path + "/snapshot", null, null, 200).path("hands");
+            assertThat(queue).containsExactly(selectedHand, waitingHand);
+
+            var invite = Map.of("studentId", studentIdentity.path("userId").asText(), "handId", selectedHand.path("handId").asText());
+            var call = teacher.send(a, "POST", path + "/calls", invite, UUID.randomUUID(), 201);
+            String callPath = path + "/calls/" + call.path("callId").asText();
+            call = act(student, b, callPath, call, "ACCEPT");
+            assertThat(call.path("state").asText()).isEqualTo("CONNECTING");
+            call = act(teacher, a, callPath, call, "CONNECTED");
+            assertThat(call.path("state").asText()).isEqualTo("CONNECTING");
+            call = act(student, b, callPath, call, "CONNECTED");
+            assertThat(call.path("state").asText()).isEqualTo("ACTIVE");
+            assertThat(call.path("mediaMode").asText()).isEqualTo("AUDIO");
+            String beforeText = teacher.send(a, "GET", path + "/snapshot", null, null, 200).path("throughSeq").asText();
+
+            call = act(teacher, a, callPath, call, "SWITCH_TO_TEXT");
+            assertThat(call.path("mediaMode").asText()).isEqualTo("TEXT");
+            var messageKey = UUID.randomUUID();
+            var messageInput = Map.of("text", "切换后台后继续交流");
+            var message = student.send(a, "POST", callPath + "/messages", messageInput, messageKey, 201);
+
+            first.close();
+            assertThat(first.isActive()).isFalse();
+            var teacherSnapshot = teacher.send(b, "GET", path + "/snapshot", null, null, 200);
+            var studentSnapshot = student.send(b, "GET", path + "/snapshot", null, null, 200);
+            var waitingSnapshot = waitingStudent.send(b, "GET", path + "/snapshot", null, null, 200);
+            assertThat(teacherSnapshot.path("hands")).containsExactly(waitingHand);
+            assertThat(waitingSnapshot.path("hands")).containsExactly(waitingHand);
+            assertThat(waitingSnapshot.path("activeCall").isNull()).isTrue();
+            assertThat(waitingSnapshot.path("recentMessages")).isEmpty();
+            for (var snapshot : List.of(teacherSnapshot, studentSnapshot)) {
+                assertThat(snapshot.path("activeCall")).isEqualTo(call);
+                assertThat(snapshot.path("recentMessages")).containsExactly(message);
+            }
+            assertThat(student.send(b, "POST", callPath + "/messages", messageInput, messageKey, 200)).isEqualTo(message);
+            var catchup = student.send(b, "GET", path + "/events?afterSeq=" + beforeText, null, null, 200);
+            assertThat(catchup.path("events"))
+                .extracting(event -> event.path("type").asText())
+                .containsExactly("CALL_CHANGED", "CALL_TEXT");
+            assertThat(catchup.path("scannedThroughSeq")).isEqualTo(message.path("roomSeq"));
+            assertThat(act(student, b, callPath, call, "END").path("state").asText()).isEqualTo("ENDED");
+        }
+    }
+
+    private static String seedUser(ServletWebServerApplicationContext context, String role, String password) {
+        String name = UUID.randomUUID().toString();
+        context.getBean(JdbcTemplate.class).update(
+            "INSERT INTO app_user(user_id,username,display_name,role,password_hash) VALUES(?,?,?,?,?)",
+            UUID.randomUUID().toString(), name, role, role, context.getBean(PasswordEncoder.class).encode(password));
+        return name;
+    }
+
+    private static JsonNode act(Client client, int port, String path, JsonNode call, String action) throws Exception {
+        return client.send(port, "PATCH", path, Map.of("expectedVersion", call.path("version").asInt(), "action", action), UUID.randomUUID(), 200);
+    }
+
     private ServletWebServerApplicationContext start(String name, Map<String,Object> database) {
         var config = new HashMap<>(database);
         config.put("server.address", "127.0.0.1"); config.put("server.port", 0);

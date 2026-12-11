@@ -26,6 +26,16 @@ public class InteractionViews {
             this::mapCall, roomId.toString(), userId, userId).stream().findFirst().orElse(null);
     }
 
+    public Call currentCall(UUID roomId) {
+        return jdbc.query("SELECT * FROM voice_call WHERE active_room_id=?", this::mapCall, roomId.toString())
+            .stream().findFirst().orElse(null);
+    }
+
+    public Call findCall(UUID roomId, UUID callId) {
+        return jdbc.query("SELECT * FROM voice_call WHERE room_id=? AND call_id=?", this::mapCall, roomId.toString(), callId.toString())
+            .stream().findFirst().orElse(null);
+    }
+
     public List<Hand> hands(UUID roomId, String userId, boolean teacher) {
         String sql = "SELECT h.*,u.display_name FROM hand_raise h JOIN app_user u ON u.user_id=h.user_id WHERE h.room_id=? AND h.state='WAITING'";
         Object[] args = teacher ? new Object[]{roomId.toString()} : new Object[]{roomId.toString(), userId};
