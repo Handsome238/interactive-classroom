@@ -59,6 +59,8 @@ jobs:
       - run: python3 tools/smoke-auth.py
       - name: Classroom and membership across two instances
         run: python3 tools/smoke-classroom.py
+      - name: Realtime WebSocket, presence and replay across two instances
+        run: node tools/smoke-realtime.mjs
       - name: Show failure logs
         if: failure()
         run: docker compose logs --tail 100

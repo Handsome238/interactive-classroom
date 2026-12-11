@@ -29,9 +29,10 @@ C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、
 ## 本地与集成验证说明
 
 - **本地基线校验（无 Docker、H2 + Mock 中间件）**：
-  - `node tools/check-contract.mjs` 通过（47 个 HTTP 接口与交接表一致）。
-  - `backend` 单元与端到端测试（含 `AuthControllerTest`、`OutboxRepositoryTest`、`OutboxPublisherTest`、`RoomEventRabbitListenerTest`、`PresenceRabbitListenerTest`、`MissingEventReconcilerTest`、`EventVisibilityProjectorTest`、`EventCatchupServiceTest`、`RoomEventsControllerTest`、`RateLimitServiceTest`、`PresenceServiceTest`、`RtcSignalingRelayTest`、`GatewaySessionVerifierTest`、`RoomWebSocketHandlerTest`（含 3301 条并发确认补齐）、`RoomWebSocketEndpointTest`、`RealtimeConfigurationTest` 等）共 **146 项测试通过**（本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
+  - `node tools/check-contract.mjs` 通过（47 个 HTTP 接口与交接表一致，`API-41` 已同步为 `已实现（MySQL验证）`）。
+  - `backend` 全量单元测试共 **166 项通过**（其中 C 模块专属单测 133 项 + 登录限流回归 1 项，含 3301 条并发确认补齐、RabbitMQ 4 兼容 durable 在线拓扑、15 类事件投影、限流降级、RTC 信令等；本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
   - `frontend` 执行 `npm run api:check`、`npm run build` 与 `npm test`（39 项测试）全部通过。
-- **真实 MySQL 8 与容器验收**：
-  - 已在 `backend/src/test/java/edu/classroom/integration/RealtimeMySqlIT.java` 补充真实 MySQL 8 集成测试，覆盖 `OutboxRepository` 双实例并发领取与租约接管、`MissingEventReconciler` 唤醒、以及 `API-41` 对真实 MySQL `JSON` 列 15 类事件投影与游标异常的处理，并在专用 MySQL 8.0 实例上完成连续两轮重复运行隔离验证（5/5 通过）。
-  - 同时验证了无 RabbitMQ 环境（如 `TwoNodeClassroomIT`）下应用启动、失败退避与快速关闭的安全性。真实 Redis Lua 脚本与 RabbitMQ 双实例联通由 GitHub Actions 的 `build-and-test`（`-Pintegration`）与 `compose-smoke` 作业以及容器环境完成验收。
+- **真实 MySQL 8 与双实例容器验收**：
+  - `backend/src/test/java/edu/classroom/integration/RealtimeMySqlIT.java` 已扩展至 **7 项真实 MySQL 8 集成测试**，覆盖 `OutboxRepository` 双实例并发领取与租约接管、`MissingEventReconciler` 唤醒、`API-41` 全部 15 类事件 JSON 投影与 `CURSOR_EXPIRED`（410）、**A+C 快照补齐对账（T09）** 以及 **A+C+G 回放清单/快照定位/事件分页联调**，并在专用 MySQL 8.0 实例上完成连续两轮重复运行隔离验证（7/7 通过）。
+  - 新增双实例实时冒烟脚本 `tools/smoke-realtime.mjs` 并接入 `.github/workflows/ci.yml` 的 `compose-smoke` 作业，在真实双容器 + RabbitMQ 4 + Redis 7.4 + MySQL 8.4 下验证握手拦截、跨实例 Outbox→WS 推送、跨实例 `presence.changed`（含多连接保护）、踢人 `4403`、A+C+G 回放链路与登出 `4401`。
+  - 完整测试清单与用例映射见 [C 模块验证记录](test-reports/c-member-verification.md)。

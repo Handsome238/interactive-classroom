@@ -58,7 +58,7 @@ A 的 HTTP 与数据库行为、C 的实时基线与 G 的诊断/回放已完成
 | API-38 | PATCH `/rooms/{roomId}/calls/{callId}` | 接受拒绝或结束连麦 | D | 待实现 |
 | API-39 | GET `/rooms/{roomId}/calls/{callId}/rtc-config` | 获取短期媒体连接配置 | D | 待实现 |
 | API-40 | POST `/rooms/{roomId}/calls/{callId}/messages` | 发送连麦文字 | D | 待实现 |
-| API-41 | GET `/rooms/{roomId}/events` | 按游标补齐课堂事件 | C | 基础已实现 |
+| API-41 | GET `/rooms/{roomId}/events` | 按游标补齐课堂事件 | C | 已实现（MySQL验证） |
 | API-42 | GET `/rooms/{roomId}/replay` | 打开课堂回放 | G | 已实现（MySQL验证） |
 | API-43 | GET `/rooms/{roomId}/replay/snapshot` | 定位回放快照 | G | 已实现（MySQL验证） |
 | API-44 | GET `/rooms/{roomId}/diagnostics` | 读取知识点诊断 | G | 已实现（MySQL验证） |

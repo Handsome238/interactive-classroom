@@ -11,6 +11,7 @@ import edu.classroom.realtime.persistence.OutboxRepository;
 import edu.classroom.realtime.persistence.OutboxClaimTestData;
 import edu.classroom.realtime.persistence.OutboxRepository.ClaimedEvent;
 import edu.classroom.realtime.persistence.RoomSequenceRepository;
+import edu.classroom.replay.ReplaySnapshotService;
 import edu.classroom.shared.event.EventAppender;
 import edu.classroom.shared.event.EventType;
 import edu.classroom.shared.transaction.ClassroomWriter;
@@ -29,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpMethod;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 import static org.assertj.core.api.Assertions.*;
@@ -42,6 +44,7 @@ class RealtimeMySqlIT extends ClassroomIntegrationSupport {
     @Autowired EventAppender appender;
     @Autowired ClassroomWriter writer;
     @Autowired InteractionViews interactions;
+    @Autowired ReplaySnapshotService replaySnapshots;
 
     @Test
     void concurrentClaimsLeaseTakeoverFailureAndMetricsUseRealInnoDb() throws Exception {
@@ -218,6 +221,162 @@ class RealtimeMySqlIT extends ClassroomIntegrationSupport {
         jdbc.update("DELETE FROM room_event WHERE room_id=? AND room_seq<=3", room);
         events(room, teacher, "0", null, null).andExpect(status().isGone()).andExpect(jsonPath("$.code").value("CURSOR_EXPIRED"));
         events(room, teacher, "3", null, null).andExpect(status().isOk());
+    }
+
+    @Test
+    void replayManifestSnapshotAndEventsPaginationAlignAcrossGAndC() throws Exception {
+        String room = createRoom(3).path("roomId").asText();
+        member(room, student, "JOINED");
+        member(room, otherStudent, "JOINED");
+        write(HttpMethod.POST, "/rooms/" + room + "/start", teacher, Map.of("expectedVersion", 1), UUID.randomUUID())
+                .andExpect(status().isOk());
+        var fixtures = new ReplayFixtures(jdbc, mapper, transactions, writer, appender);
+        String kp = fixtures.knowledgePoint(teacher.userId(), "C-G联调回放");
+        String q = fixtures.question(teacher.userId(), kp, "回放与事件分页协同", "2026-12-01 09:00:00");
+        String round = fixtures.round(room, q, List.of(student.userId(), otherStudent.userId()), null);
+        fixtures.open(room, round);
+        fixtures.answer(room, round, student.userId(), List.of("a"), true);
+        fixtures.answer(room, round, otherStudent.userId(), List.of("b"), false);
+        fixtures.close(room, round);
+        long closedSeq = seq(room);
+        assertThat(replaySnapshots.generate(UUID.fromString(room))).isTrue();
+        fixtures.reveal(room, round);
+        long revealedSeq = seq(room);
+        fixtures.hand(room, otherStudent.userId(), 1);
+        long headSeq = seq(room);
+
+        // API-42（G）固定上界 -> API-43（G）定位历史未公布快照 -> API-41（C）分页补齐至 headSeq（含空可见页推进）。
+        var manifest = data(mvc.perform(get("/api/v1/rooms/" + room + "/replay").with(as(student)))
+                .andExpect(status().isOk()));
+        assertThat(manifest.path("firstSeq").asText()).isEqualTo("1");
+        assertThat(manifest.path("headSeq").asText()).isEqualTo(Long.toString(headSeq));
+        assertThat(manifest.path("snapshotIntervalEvents").asInt()).isEqualTo(200);
+        assertThat(manifest.path("mediaIncluded").asBoolean()).isFalse();
+
+        var located = data(mvc.perform(get("/api/v1/rooms/" + room + "/replay/snapshot")
+                        .with(as(student)).param("atSeq", Long.toString(closedSeq)))
+                .andExpect(status().isOk()));
+        assertThat(located.path("snapshotSeq").asText()).isEqualTo(Long.toString(closedSeq));
+        assertThat(located.at("/snapshot/room/joinCode").isNull()).isTrue();
+        assertThat(located.at("/snapshot/activeRound/state").asText()).isEqualTo("CLOSED");
+        assertThat(located.at("/snapshot/activeRound/solution").isNull()).isTrue();
+        assertThat(located.at("/snapshot/myAnswer/isCorrect").isNull()).isTrue();
+
+        var page1 = data(events(room, student, located.path("snapshotSeq").asText(), Long.toString(headSeq), "1")
+                .andExpect(status().isOk()));
+        assertThat(page1.path("events")).hasSize(1);
+        assertThat(page1.at("/events/0/type").asText()).isEqualTo("ROUND_REVEALED");
+        assertThat(page1.at("/events/0/payload/solution/correctOptionIds/0").asText()).isEqualTo("a");
+        assertThat(page1.path("scannedThroughSeq").asText()).isEqualTo(Long.toString(revealedSeq));
+        assertThat(page1.path("hasMore").asBoolean()).isTrue();
+
+        // 最后一条为他人的 HAND_RAISED，对当前学生不可见，但游标仍推进至 headSeq 且 hasMore=false。
+        var page2 = data(events(room, student, page1.path("scannedThroughSeq").asText(), Long.toString(headSeq), "1")
+                .andExpect(status().isOk()));
+        assertThat(page2.path("events")).isEmpty();
+        assertThat(page2.path("scannedThroughSeq").asText()).isEqualTo(Long.toString(headSeq));
+        assertThat(page2.path("hasMore").asBoolean()).isFalse();
+
+        // 当前数据库已公布答案，但按历史窗口（<= closedSeq）通过 API-41 补齐仍不提前暴露正确性。
+        var beforeReveal = data(events(room, student, "0", Long.toString(closedSeq), "200").andExpect(status().isOk()));
+        var opened = beforeReveal.path("events").findValuesAsText("type");
+        assertThat(opened).contains("ROUND_OPENED", "ANSWER_ACCEPTED", "ROUND_CLOSED");
+        for (JsonNode event : beforeReveal.path("events")) {
+            if (event.path("type").asText().equals("ROUND_OPENED")) {
+                assertThat(event.at("/payload/round/solution").isNull()).isTrue();
+                assertThat(event.at("/payload/round/options/0/optionId").asText()).isEqualTo("b");
+            }
+            if (event.path("type").asText().equals("ANSWER_ACCEPTED")) {
+                assertThat(event.at("/payload/userId").asText()).isEqualTo(student.userId());
+                assertThat(event.at("/payload/answer/isCorrect").isNull()).isTrue();
+            }
+        }
+
+        // LEFT 学生保留回放链路访问权；KICKED 学生在 API-42/43/41 全部返回 403。
+        jdbc.update("UPDATE membership SET state='LEFT' WHERE room_id=? AND user_id=?", room, student.userId());
+        mvc.perform(get("/api/v1/rooms/" + room + "/replay").with(as(student))).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/rooms/" + room + "/replay/snapshot").with(as(student))
+                .param("atSeq", Long.toString(closedSeq))).andExpect(status().isOk());
+        events(room, student, Long.toString(closedSeq), Long.toString(headSeq), "200").andExpect(status().isOk());
+
+        jdbc.update("UPDATE membership SET state='KICKED' WHERE room_id=? AND user_id=?", room, student.userId());
+        mvc.perform(get("/api/v1/rooms/" + room + "/replay").with(as(student))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/v1/rooms/" + room + "/replay/snapshot").with(as(student))
+                .param("atSeq", Long.toString(closedSeq))).andExpect(status().isForbidden());
+        events(room, student, Long.toString(closedSeq), Long.toString(headSeq), "200").andExpect(status().isForbidden());
+
+        // 模拟早期事件裁剪后（room_seq <= 2 被删除，earliest=3），API-43 与 API-41 对 410 CURSOR_EXPIRED 口径一致。
+        jdbc.update("DELETE o FROM outbox o JOIN room_event e ON e.event_id=o.event_id WHERE e.room_id=? AND e.room_seq<=2", room);
+        jdbc.update("DELETE FROM room_event WHERE room_id=? AND room_seq<=2", room);
+        mvc.perform(get("/api/v1/rooms/" + room + "/replay/snapshot").with(as(teacher)).param("atSeq", "1"))
+                .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("CURSOR_EXPIRED"));
+        events(room, teacher, "1", null, null)
+                .andExpect(status().isGone()).andExpect(jsonPath("$.code").value("CURSOR_EXPIRED"));
+        mvc.perform(get("/api/v1/rooms/" + room + "/replay/snapshot").with(as(teacher))
+                .param("atSeq", Long.toString(closedSeq))).andExpect(status().isOk());
+        events(room, teacher, "2", Long.toString(headSeq), "200").andExpect(status().isOk());
+    }
+
+    @Test
+    void snapshotAndEventsCatchupReconcileWithoutGapsOrDuplicates() throws Exception {
+        String room = createRoom(3).path("roomId").asText();
+        member(room, student, "JOINED");
+        member(room, otherStudent, "JOINED");
+        write(HttpMethod.POST, "/rooms/" + room + "/start", teacher, Map.of("expectedVersion", 1), UUID.randomUUID())
+                .andExpect(status().isOk());
+        var initialSnapshot = data(mvc.perform(get("/api/v1/rooms/" + room + "/snapshot").with(as(student)))
+                .andExpect(status().isOk()));
+        String baseSeq = initialSnapshot.path("throughSeq").asText();
+        assertThat(initialSnapshot.at("/room/state").asText()).isEqualTo("RUNNING");
+        assertThat(initialSnapshot.at("/room/joinCode").isNull()).isTrue();
+
+        var fixtures = new ReplayFixtures(jdbc, mapper, transactions, writer, appender);
+        String kp = fixtures.knowledgePoint(teacher.userId(), "快照与补齐对账");
+        String q = fixtures.question(teacher.userId(), kp, "T09对账题目", "2026-12-01 10:00:00");
+        String round = fixtures.round(room, q, List.of(student.userId(), otherStudent.userId()), null);
+        fixtures.open(room, round);
+        fixtures.answer(room, round, student.userId(), List.of("a"), true);
+        fixtures.answer(room, round, otherStudent.userId(), List.of("b"), false);
+        fixtures.close(room, round);
+        fixtures.reveal(room, round);
+        write(HttpMethod.POST, "/rooms/" + room + "/end", teacher, Map.of("expectedVersion", 2), UUID.randomUUID())
+                .andExpect(status().isOk());
+        long finalSeq = seq(room);
+
+        // 分页补齐，且传入超过当前上界的 untilSeq，验证服务端截断至真实 headSeq 且不丢不重。
+        String cursor = baseSeq;
+        long previousEventSeq = Long.parseLong(baseSeq);
+        var seenIds = new HashSet<String>();
+        var seenTypes = new ArrayList<String>();
+        boolean hasMore = true;
+        int guard = 0;
+        while (hasMore && guard++ < 20) {
+            var page = data(events(room, student, cursor, Long.toString(finalSeq + 100), "2")
+                    .andExpect(status().isOk()));
+            assertThat(page.path("headSeq").asText()).isEqualTo(Long.toString(finalSeq));
+            for (JsonNode event : page.path("events")) {
+                long eventSeq = Long.parseLong(event.path("roomSeq").asText());
+                assertThat(eventSeq).isGreaterThan(previousEventSeq).isLessThanOrEqualTo(finalSeq);
+                previousEventSeq = eventSeq;
+                assertThat(seenIds.add(event.path("eventId").asText())).isTrue();
+                String type = event.path("type").asText();
+                seenTypes.add(type);
+                if (type.equals("ANSWER_ACCEPTED")) {
+                    assertThat(event.at("/payload/userId").asText()).isEqualTo(student.userId());
+                }
+                if (type.equals("ROOM_ENDED")) {
+                    assertThat(event.at("/payload/room/joinCode").isNull()).isTrue();
+                }
+            }
+            cursor = page.path("scannedThroughSeq").asText();
+            hasMore = page.path("hasMore").asBoolean();
+        }
+        assertThat(hasMore).isFalse();
+        assertThat(cursor).isEqualTo(Long.toString(finalSeq));
+        assertThat(seenTypes).containsExactly("ROUND_OPENED", "ANSWER_ACCEPTED", "ROUND_CLOSED", "ROUND_REVEALED", "ROOM_ENDED");
+        var endedSnapshot = data(mvc.perform(get("/api/v1/rooms/" + room + "/snapshot").with(as(student)))
+                .andExpect(status().isOk()));
+        assertThat(endedSnapshot.path("throughSeq").asText()).isEqualTo(cursor);
     }
 
     private String seedAllEventTypes() throws Exception {

@@ -12,6 +12,7 @@
 | MySQL 集成 | `backend/mvnw -Pintegration verify` | Flyway、事务回滚、并发幂等、容量与版本竞争、权限撤销、快照一致性、双 HTTP 实例；默认需要 Docker |
 | 双实例会话 | `python tools/smoke-auth.py` | CSRF 与登录跨实例；退出后另一实例失效 |
 | 双实例 A 业务 | `python tools/smoke-classroom.py` | 创建与重试、加入、修改、开课、快照、离开重入、移出撤权、结课、退出 |
+| 双实例 C 实时与回放 | `node tools/smoke-realtime.mjs` | WS 来源与会话拦截、跨实例 Outbox→RabbitMQ→WS 推送、跨实例 `presence.changed` 与多连接保护、踢人 `4403`、A+C+G 回放链路（API-42/43→API-41）、跨实例登出 `4401` |
 
 Windows 使用 `mvnw.cmd`，macOS/Linux 使用 `./mvnw`。前端命令在 `frontend` 目录运行。仓库根目录的 `tools/check.ps1`/`tools/check.sh` 串联基础检查。
 
@@ -22,6 +23,7 @@ node tools/init-env.mjs
 docker compose -f compose.yml -f compose.dev.yml up -d --build --wait --wait-timeout 240
 python tools/smoke-auth.py
 python tools/smoke-classroom.py
+node tools/smoke-realtime.mjs
 ```
 
 `compose.dev.yml` 只向本机开放数据库、消息管理和后端调试端口。正式课堂入口使用基础 `compose.yml`；不要在公网发布调试覆盖配置。
@@ -67,4 +69,4 @@ H 按项目计划书第十章实现压测；此处不预填“已达标”数据
 
 构建和基础测试结果记录在交付说明中。真实 MySQL、Compose 与双实例检查由上述命令和 GitHub Actions 执行；未运行的检查不能记作通过。后续成员可以把实际运行证据提交到 `docs/test-reports`，原始大文件和包含敏感数据的日志留在被忽略的 `artifacts` 中。
 
-A 模块的本地验证见 [2026-12-03 验证记录](test-reports/a-member-verification.md)。E 模块 Step 2（课堂生命周期与成员）的验证见 [2026-12-05 验证记录](test-reports/e-member-step2.md)。G 模块（知识点、诊断、二次测验比较、历史快照与回放）的本地验证见 [2026-12-10 验证记录](test-reports/g-member-verification.md)。
+A 模块的本地验证见 [2026-12-03 验证记录](test-reports/a-member-verification.md)。E 模块 Step 2（课堂生命周期与成员）的验证见 [2026-12-05 验证记录](test-reports/e-member-step2.md)。G 模块（知识点、诊断、二次测验比较、历史快照与回放）的本地验证见 [2026-12-10 验证记录](test-reports/g-member-verification.md)。C 模块（实时网关、Outbox、事件补齐、跨实例在线通知与限流）的本地与集成验证见 [2026-12-11 验证记录](test-reports/c-member-verification.md)。
