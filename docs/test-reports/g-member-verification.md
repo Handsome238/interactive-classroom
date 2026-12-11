@@ -41,7 +41,7 @@
   ```
 - JDK 21 下 Mockito 的内联 mock maker 需要显式代理，否则 `AuthControllerTest`、`RoomPresenceTest` 等既有用例在初始化阶段就会失败（与业务代码无关）。本机用 `-DargLine=-javaagent:byte-buddy-agent-<version>.jar` 运行；CI 使用 JDK 17，不需要该参数。
 - `app.replay.snapshot-enabled=false`（`application-test.yml` 中的测试配置）只关闭周期扫描；`ReplaySnapshotService.generate` 由测试直接调用，`ReplayIT` 仍覆盖生成路径。
-- 前端未改动，OpenAPI 未变更，`src/shared/api/generated.ts` 不需要重新生成。当前工作副本没有 `node_modules`，因此本轮未执行 `npm run api:check` 与 `npm run build`；CI 的对应作业沿用原有流水线。
+- 前端未改动，OpenAPI 未变更，`src/shared/api/generated.ts` 不需要重新生成。2026-12-11 在本地补跑 `npm run api:check`（契约与生成类型一致）、`npm run build`（Vite 构建通过）与 `npm test`（9 个文件、39 项通过），全部通过。
 
 ## 未覆盖与边界
 

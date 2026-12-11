@@ -13,6 +13,26 @@ G 负责的 HTTP 接口是 API-05、API-06、API-42、API-43、API-44、API-45�
 | API-45 | 二次测验比较：只取两轮均作答的学生配对；没有共同样本时三个比率为 `null`；原轮次/知识点/题目/公布状态不符合时 422 `RETEST_INVALID` |
 | 历史快照 | `ReplaySnapshotScheduler` 周期扫描，累计 200 个事件或发生截止/公布/结课切换后补充生成；快照在同一 `REPEATABLE_READ` 视图内写入 |
 
+## 权限与错误码
+
+| 访问者 | API-42 | API-43 | API-44 | API-45 |
+|---|---|---|---|---|
+| 课堂教师 | 200 | 200 | 200 | 200 |
+| JOINED 学生 | 200 | 200 | 403 | 403 |
+| LEFT 学生（保留回放权） | 200 | 200 | 403 | 403 |
+| KICKED 或非本课堂成员 | 403 | 403 | 403 | 403 |
+| 不存在的课堂 | 404 | 404 | 404 | 404 |
+
+API-05、API-06 只对教师开放（学生 403），且只读写本人的知识点；API-44、API-45 只对本课堂的拥有者教师开放，其他教师同样是 403。
+
+| 接口 | 独有错误 |
+|---|---|
+| API-06 | 409 `KNOWLEDGE_DUPLICATE`；409 `IDEMPOTENCY_CONFLICT`（同键不同内容）；400 `VALIDATION_FAILED` |
+| API-43 | 409 `CURSOR_AHEAD`（`atSeq` 超过上界）；410 `CURSOR_EXPIRED`（`atSeq` 早于保留窗口）；400 `VALIDATION_FAILED` |
+| API-45 | 422 `RETEST_INVALID`，包括“轮次不存在或不属于本课堂”，这种情况**不返回 404** |
+
+通用错误仍由公共层输出：401 `AUTH_REQUIRED`、403 `FORBIDDEN`、429 `RATE_LIMITED`、503 `DEPENDENCY_UNAVAILABLE`、500 `INTERNAL_ERROR`。
+
 ## 回放与快照的实现约定
 
 - **内部状态格式 `internal-v1`**：`format`、`throughSeq`、`room`、`rounds`、`activeRoundId`、`answers`、`hands`、`calls`、`messages`、`generatedAt`。它是完整内部状态，出站时才按访问者裁剪，因此同一行快照可以服务教师、学生和历史公布状态。
@@ -23,6 +43,25 @@ G 负责的 HTTP 接口是 API-05、API-06、API-42、API-43、API-44、API-45�
 - **API-43 返回快照本身**（`snapshotSeq`），不把状态提前推进到 `atSeq`。客户端随后用 `GET /events?afterSeq=snapshotSeq&untilSeq=headSeq` 按页补齐并自行重放。这样同一份快照不会因请求序号不同而产生不同内容，也符合接口文档 6.3 的流程。
 - **并发写入**：`room_snapshot` 主键 `(room_id, through_seq)` 去重，重复生成是空操作；两个实例同时扫描只会多算一次，不会写出互相矛盾的行。生成事务不触碰 `classroom_writer`，不参与业务锁顺序。
 - **索引**：G 本轮未新增迁移。回放定位由 `room_snapshot` 主键覆盖，诊断聚合走 `ix_round_room` 与 `ix_answer_page`，候选题走 `ix_question_owner`；将来实现事件保留窗口清理时再按 V700 段补快照边界索引。
+
+## 客户端接入顺序（E/F）
+
+```text
+1. GET /api/v1/rooms/{roomId}/replay
+   → 固定本次会话的 headSeq；之后的公布不影响已打开的回放
+2. GET /api/v1/rooms/{roomId}/replay/snapshot?atSeq=<目标序号>
+   → snapshotSeq + snapshot（不晚于 atSeq 的最近快照，已按访问者裁剪）
+3. GET /api/v1/rooms/{roomId}/events?afterSeq=<snapshotSeq>&untilSeq=<headSeq>&limit=200
+   → 循环到 hasMore=false，用 scannedThroughSeq 推进游标
+4. 按 roomSeq 顺序把事件应用在 snapshot 上，渲染目标时刻的页面
+```
+
+- API-43 返回的是**快照本身**，不是“已经推进到 atSeq 的完整状态”，剩余部分由第 3 步补齐；不存在服务端直接给出 `atSeq` 全量状态的接口。
+- `events` 可能为空但 `scannedThroughSeq` 前进（权限过滤掉的私有事件），这不是丢包，按扫描上界推进即可。
+- `snapshot` 与 API-22 的 `data` 是同一个结构（`RoomSnapshotService.Snapshot`），前端可以直接复用类型。
+- `atSeq=0` 返回序号 0 的初始课堂态（`activeRound` 为 `null`），用于“从头播放”。
+- `firstSeq`、`headSeq`、`throughSeq`、`roomSeq` 都是十进制字符串，前端用 `BigInt` 比较，不要转成 `Number`。
+- 回放中的答案可见性跟随**历史时刻**：定位到公布之前，`solution` 与 `isCorrect` 都是 `null`，不要拿当前课堂的公布状态去覆盖。
 
 ## 诊断与二次测验规则（diag-v1）
 
@@ -35,7 +74,13 @@ G 负责的 HTTP 接口是 API-05、API-06、API-42、API-43、API-44、API-45�
 
 阈值用整数交叉相乘比较（`correct*100` 对 `responses*60` / `responses*80`），避免 60%/80% 边界上的浮点误差。推荐题按同知识点、本课堂未使用、未归档筛选，再按 `created_at`、`question_id` 排序取前 3。
 
-二次测验的前置条件：`roundId` 指向的轮次已 `REVEALED` 且 `source_round_id` 非空；原轮次属于同一课堂且已 `REVEALED`；两轮题目不同、题目版本的知识点相同。变化百分点为两名共同样本正确率之差乘 100，保留 1 位小数。
+二次测验的前置条件：`roundId` 指向的轮次已 `REVEALED` 且 `source_round_id` 非空；原轮次属于同一课堂且已 `REVEALED`；两轮题目不同、题目版本的知识点相同。变化百分点为两名共同样本正确率之差乘 100，保留 1 位小数。诊断的 `items` 按知识点名称排序；`throughSeq` 是数据覆盖上界，不是“只统计到这个序号”。
+
+## 数据读写
+
+- 写：`knowledge_point`（API-06）、`idempotency_record`（经 `IdempotencyExecutor`）、`room_snapshot`（历史快照）。G 不改其它业务表。
+- 读：`knowledge_point`、`question`、`question_version`、`question_round`、`round_eligibility`、`answer`、`room_event`、`room_snapshot`、`classroom`、`classroom_writer`、`app_user`。
+- 回放的举手、通话与文字只从持久化事件重建，不读 `hand_raise`、`voice_call`、`call_message` 的当前行，因此历史状态不会被“结束后的清理”改写。
 
 ## 与各成员的接入点
 
@@ -54,18 +99,19 @@ G 负责的 HTTP 接口是 API-05、API-06、API-42、API-43、API-44、API-45�
 ```yaml
 app:
   replay:
-    snapshot-enabled: true       # 关闭后不启动扫描线程，API 仍从序号 0 重建
+    snapshot-enabled: ${REPLAY_SNAPSHOT_ENABLED:true}   # 关闭后不启动扫描线程，API 仍从序号 0 重建
     snapshot-interval-events: 200
     snapshot-scan-ms: 2000
     snapshot-batch: 50
 ```
 
-扫描使用独立的 `replayTaskScheduler`，不与 Outbox 发布、2 秒补偿巡检争用线程。
+部署时可用环境变量 `REPLAY_SNAPSHOT_ENABLED=false` 关闭扫描（不影响六个接口的正确性，只影响回放定位速度）。扫描使用独立的 `replayTaskScheduler`，不与 Outbox 发布、2 秒补偿巡检争用线程。
 
 ## 本地验证
 
 - 单元测试：`DiagnosisRulesTest`、`RetestCalculatorTest`、`RoomStateApplierTest` 共 20 项。
 - 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT` 共 19 项。
+- 前端：2026-12-11 本地补跑 `npm run api:check`、`npm run build` 与 `npm test`（39 项）全部通过；G 未改动前端代码与 OpenAPI。
 - 命令、环境与逐条结果见 [G 模块验证记录](test-reports/g-member-verification.md)。
 
 ## 已知边界
