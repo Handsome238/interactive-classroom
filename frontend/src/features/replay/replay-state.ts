@@ -5,11 +5,16 @@ import { applyRoundEvent, type Answer, type Round } from '../student/state/round
 type Room = components['schemas']['Room']
 type Snapshot = components['schemas']['Snapshot']
 type TextMessage = components['schemas']['TextMessage']
+export type Hand = components['schemas']['Hand']
+export type Call = components['schemas']['Call']
+
+const ACTIVE_CALL_STATES = ['INVITED', 'CONNECTING', 'ACTIVE']
 
 /**
  * 回放状态：从快照起步，按 `roomSeq` 顺序应用事件。
  *
- * 只依赖持久化事件，不读任何「当前行」，因此结课后的清理不会改写历史。
+ * 只依赖持久化事件，不读任何「当前行」，因此结课后的清理不会改写历史
+ * （计划书 7.3：回放以事件驱动同样的题目、队列和作答展示）。
  * 与后端 `RoomStateApplier` 一一对应；选项顺序沿用开题时的个人顺序。
  */
 export type ReplayState = {
@@ -20,11 +25,15 @@ export type ReplayState = {
   activeRound: Round | null
   /** 本人在游标处的作答。 */
   myAnswer: Answer | null
+  /** 举手队列，含已取消与已选中项。 */
+  hands: Hand[]
+  /** 游标处仍在进行的互动。 */
+  activeCall: Call | null
   messages: TextMessage[]
 }
 
 export function emptyReplayState(): ReplayState {
-  return { room: null, rounds: [], activeRound: null, myAnswer: null, messages: [] }
+  return { room: null, rounds: [], activeRound: null, myAnswer: null, hands: [], activeCall: null, messages: [] }
 }
 
 export function replayFromSnapshot(snapshot: Snapshot): ReplayState {
@@ -34,16 +43,31 @@ export function replayFromSnapshot(snapshot: Snapshot): ReplayState {
     rounds: active ? [active] : [],
     activeRound: active,
     myAnswer: snapshot.myAnswer ?? null,
+    hands: [...(snapshot.hands ?? [])],
+    activeCall: snapshot.activeCall ?? null,
     messages: [...(snapshot.recentMessages ?? [])],
   }
+}
+
+/** 等待中的队列，按 `queueSeq` 稳定排序（计划书 6：十进制字符串用 BigInt 比较）。 */
+export function waitingQueue(state: ReplayState): Hand[] {
+  return state.hands
+    .filter(hand => hand.state === 'WAITING')
+    .sort((left, right) => {
+      const a = BigInt(left.queueSeq)
+      const b = BigInt(right.queueSeq)
+      return a < b ? -1 : a > b ? 1 : 0
+    })
 }
 
 export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewerId: string): ReplayState {
   if (events.length === 0) return state
   const rounds = new Map(state.rounds.map(round => [round.roundId, round]))
+  const hands = new Map(state.hands.map(hand => [hand.handId, hand]))
   let room = state.room
   let activeRoundId = state.activeRound?.roundId ?? null
   let myAnswer = state.myAnswer
+  let activeCall = state.activeCall
   let messages = state.messages
 
   for (const event of events) {
@@ -76,6 +100,29 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
         if (answer) myAnswer = answer
         break
       }
+      case 'HAND_RAISED': {
+        const hand = payload.hand as Hand | undefined
+        if (hand) hands.set(hand.handId, hand)
+        break
+      }
+      case 'HAND_CANCELLED': {
+        const handId = payload.handId
+        if (typeof handId !== 'string') break
+        const current = hands.get(handId)
+        if (current) hands.set(handId, { ...current, state: 'CANCELLED' })
+        break
+      }
+      case 'CALL_CHANGED': {
+        const call = payload.call as Call | undefined
+        if (!call) break
+        activeCall = ACTIVE_CALL_STATES.includes(call.state) ? call : null
+        // 被邀请的举手同时离开等待队列；D 可能不再单独发送 HAND_CANCELLED。
+        if (call.handId && ACTIVE_CALL_STATES.includes(call.state)) {
+          const hand = hands.get(call.handId)
+          if (hand) hands.set(call.handId, { ...hand, state: 'SELECTED' })
+        }
+        break
+      }
       case 'CALL_TEXT': {
         const message = payload.message as TextMessage | undefined
         if (!message) break
@@ -93,6 +140,8 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
     rounds: [...rounds.values()],
     activeRound: activeRoundId ? rounds.get(activeRoundId) ?? null : null,
     myAnswer,
+    hands: [...hands.values()],
+    activeCall,
     messages,
   }
 }

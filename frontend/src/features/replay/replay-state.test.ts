@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyReplayEvents, emptyReplayState, replayFromSnapshot } from './replay-state'
+import { applyReplayEvents, emptyReplayState, replayFromSnapshot, waitingQueue } from './replay-state'
 import type { RoomEvent } from '../../shared/realtime/protocol'
 import type { Round } from '../student/state/round-state'
 
@@ -73,5 +73,31 @@ describe('replay state', () => {
     state = applyReplayEvents(state, [event('CALL_TEXT', { message }, '7')], 'student')
     state = applyReplayEvents(state, [event('CALL_TEXT', { message }, '7')], 'student')
     expect(state.messages).toHaveLength(1)
+  })
+
+  it('举手队列按 queueSeq 用 BigInt 排序，取消后离开队列', () => {
+    const hand = (handId: string, queueSeq: string) => ({
+      handId, userId: `user-${handId}`, displayName: handId, state: 'WAITING',
+      raisedAt: '2026-12-12T00:00:00.000Z', queueSeq,
+    })
+    let state = applyReplayEvents(emptyReplayState(), [event('HAND_RAISED', { hand: hand('h2', '12') }, '12')], 'student')
+    state = applyReplayEvents(state, [event('HAND_RAISED', { hand: hand('h1', '9') }, '9')], 'student')
+    // 字符串排序会把 '12' 排在 '9' 前面，必须按 BigInt 比较。
+    expect(waitingQueue(state).map(item => item.handId)).toEqual(['h1', 'h2'])
+
+    state = applyReplayEvents(state, [event('HAND_CANCELLED', { handId: 'h1' }, '13')], 'student')
+    expect(waitingQueue(state).map(item => item.handId)).toEqual(['h2'])
+  })
+
+  it('被邀请的举手离开等待队列，互动结束后不再有当前通话', () => {
+    const hand = { handId: 'h1', userId: 'student', displayName: '我', state: 'WAITING', raisedAt: '2026-12-12T00:00:00.000Z', queueSeq: '9' }
+    let state = applyReplayEvents(emptyReplayState(), [event('HAND_RAISED', { hand }, '9')], 'student')
+    state = applyReplayEvents(state, [event('CALL_CHANGED', { call: { callId: 'c1', handId: 'h1', state: 'INVITED', mediaMode: 'AUDIO' } }, '10')], 'student')
+    expect(waitingQueue(state)).toHaveLength(0)
+    expect(state.hands.find(item => item.handId === 'h1')?.state).toBe('SELECTED')
+    expect(state.activeCall?.callId).toBe('c1')
+
+    state = applyReplayEvents(state, [event('CALL_CHANGED', { call: { callId: 'c1', handId: 'h1', state: 'ENDED', mediaMode: 'AUDIO' } }, '20')], 'student')
+    expect(state.activeCall).toBeNull()
   })
 })

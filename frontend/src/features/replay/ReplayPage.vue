@@ -6,7 +6,7 @@ import type { components } from '../../shared/api/generated'
 import WorkspaceShell from '../../shared/components/WorkspaceShell.vue'
 import { currentUser } from '../../shared/session'
 import RoundCard from '../student/components/RoundCard.vue'
-import { emptyReplayState, applyReplayEvents, replayFromSnapshot, type ReplayState } from './replay-state'
+import { emptyReplayState, applyReplayEvents, replayFromSnapshot, waitingQueue, type ReplayState } from './replay-state'
 
 type Manifest = components['schemas']['ReplayManifest']
 type ReplaySnapshot = components['schemas']['ReplaySnapshot']
@@ -34,6 +34,14 @@ const selected = computed(() => {
   const round = state.value.activeRound
   if (!answer || !round || answer.roundId !== round.roundId) return []
   return answer.selectedOptionIds
+})
+
+const queue = computed(() => waitingQueue(state.value))
+const callLabel = computed(() => {
+  const call = state.value.activeCall
+  if (!call) return ''
+  const stateText = call.state === 'ACTIVE' ? '已接通' : call.state === 'INVITED' ? '邀请中' : '连接中'
+  return `${stateText} · ${call.mediaMode === 'AUDIO' ? '语音' : '文字'}`
 })
 
 /** 滑块用 0..1000 的刻度，映射到 firstSeq..headSeq，避免把大序号塞进 Number。 */
@@ -145,7 +153,23 @@ onMounted(open)
       />
       <p v-else class="empty">此刻课堂还没有开题。</p>
 
-      <section v-if="state.messages.length" class="messages">
+      <section v-if="queue.length" class="block">
+        <h3>举手队列</h3>
+        <ol>
+          <li v-for="hand in queue" :key="hand.handId">
+            <span class="seq">#{{ hand.queueSeq }}</span>
+            <span class="who">{{ hand.displayName || hand.userId }}</span>
+            <span class="text">{{ hand.state === 'WAITING' ? '等待中' : hand.state }}</span>
+          </li>
+        </ol>
+      </section>
+
+      <section v-if="state.activeCall" class="block">
+        <h3>当前互动</h3>
+        <p>{{ callLabel }}</p>
+      </section>
+
+      <section v-if="state.messages.length" class="block">
         <h3>课堂文字</h3>
         <ol>
           <li v-for="message in state.messages" :key="message.messageId">
@@ -166,8 +190,11 @@ onMounted(open)
 .metrics { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: #6b7a74; }
 .empty { padding: 24px; border: 1px dashed #d8e0dc; border-radius: 12px; color: #6b7a74; }
 .messages { margin-top: 20px; }
-.messages ol { list-style: none; padding: 0; display: grid; gap: 6px; }
-.messages li { display: flex; gap: 10px; padding: 8px 12px; border: 1px solid #d8e0dc; border-radius: 8px; background: #fff; }
+.block { margin-top: 20px; }
+.block h3 { margin: 0 0 8px; font-size: 15px; }
+.block ol { list-style: none; padding: 0; display: grid; gap: 6px; }
+.block li { display: flex; gap: 10px; padding: 8px 12px; border: 1px solid #d8e0dc; border-radius: 8px; background: #fff; }
+.block p { margin: 0; padding: 8px 12px; border: 1px solid #d8e0dc; border-radius: 8px; background: #fff; }
 .seq { color: #9aa8a2; font-variant-numeric: tabular-nums; }
 .who { color: #1b6b4a; }
 .text { flex: 1; }

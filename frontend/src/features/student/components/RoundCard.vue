@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { components } from '../../../shared/api/generated'
 import type { SubmitPhase } from '../state/answer-submit'
 
@@ -17,6 +17,13 @@ const props = defineProps<{
   message: string
 }>()
 const emit = defineEmits<{ select: [optionIds: string[]]; submit: [] }>()
+
+/** 提交失败时把焦点移到错误提示，键盘与读屏用户不必自己寻找错误位置。 */
+const alertElement = ref<HTMLElement | null>(null)
+watch(() => props.message, value => {
+  if (!value) return
+  void nextTick(() => alertElement.value?.focus())
+})
 
 const multiple = computed(() => props.round.type === 'MULTIPLE')
 const revealed = computed(() => props.round.state === 'REVEALED')
@@ -106,6 +113,7 @@ function optionClass(optionId: string) {
       <button
         type="button"
         :disabled="!canSubmit || selected.length === 0 || phase === 'submitting'"
+        :aria-describedby="message ? 'round-submit-error' : undefined"
         @click="emit('submit')"
       >
         {{ phase === 'submitting' ? '正在确认…' : '提交答案' }}
@@ -114,7 +122,16 @@ function optionClass(optionId: string) {
       <span v-else-if="selected.length === 0" class="hint">先选择选项</span>
     </div>
 
-    <p v-if="message" class="hint error-text" role="alert">{{ message }}</p>
+    <p
+      v-if="message"
+      id="round-submit-error"
+      ref="alertElement"
+      class="hint error-text"
+      role="alert"
+      tabindex="-1"
+    >
+      {{ message }}
+    </p>
 
     <p v-if="revealed && round.solution" class="solution">
       <strong>正确答案：</strong>{{ round.solution.correctOptionIds.join('、') }}

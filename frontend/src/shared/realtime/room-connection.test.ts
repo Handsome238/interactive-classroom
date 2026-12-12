@@ -29,6 +29,17 @@ class TestSocket {
   }
 }
 
+function channel(loadSnapshot: () => Promise<unknown>) {
+  return connectRoom('room', {
+    loadSnapshot: loadSnapshot as () => Promise<components['schemas']['Snapshot']>,
+    snapshot: vi.fn(),
+    events: vi.fn(),
+    signal: vi.fn(),
+    state: vi.fn(),
+    closed: vi.fn(),
+  })
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   TestSocket.instances = []
@@ -45,34 +56,76 @@ afterEach(() => {
 })
 
 describe('room connection', () => {
-  it('loads a fresh snapshot and subscribes from its cursor after losing an app node', async () => {
-    const loadSnapshot = vi.fn()
-      .mockResolvedValueOnce({ throughSeq: '5' } as components['schemas']['Snapshot'])
-      .mockResolvedValueOnce({ throughSeq: '9' } as components['schemas']['Snapshot'])
-    const snapshot = vi.fn()
-    const state = vi.fn()
+  it('断线重连按已保存的游标补齐，不再重复拉快照', async () => {
+    const loadSnapshot = vi.fn().mockResolvedValue({ throughSeq: '5' })
     const events = vi.fn()
-    const channel = connectRoom('room', { loadSnapshot, snapshot, state, events, signal: vi.fn(), closed: vi.fn() })
+    const connection = connectRoom('room', {
+      loadSnapshot: loadSnapshot as never,
+      snapshot: vi.fn(),
+      events,
+      signal: vi.fn(),
+      state: vi.fn(),
+      closed: vi.fn(),
+    })
 
     await vi.advanceTimersByTimeAsync(0)
-    const original = TestSocket.instances[0]
-    original.frame('server.hello', { instanceId: 'app-a' })
-    expect(original.outbound[0]).toMatchObject({ type: 'subscribe', payload: { afterSeq: '5' } })
-    original.frame('subscribed')
-    original.frame('events.batch', { fromSeq: '5', throughSeq: '6', headSeq: '6', events: [] })
+    const first = TestSocket.instances[0]
+    first.frame('server.hello', { instanceId: 'app-a' })
+    expect(first.outbound[0]).toMatchObject({ type: 'subscribe', payload: { afterSeq: '5' } })
+    first.frame('subscribed')
+    first.frame('events.batch', { fromSeq: '5', throughSeq: '6', headSeq: '6', events: [] })
     expect(events).toHaveBeenCalledWith([])
-    expect(original.outbound[1]).toMatchObject({ type: 'ack', payload: { throughSeq: '6' } })
+    expect(first.outbound[1]).toMatchObject({ type: 'ack', payload: { throughSeq: '6' } })
 
-    original.close(1006)
-    expect(state).toHaveBeenLastCalledWith('offline')
+    first.close(1006)
     await vi.advanceTimersByTimeAsync(1000)
-    const replacement = TestSocket.instances[1]
-    replacement.frame('server.hello', { instanceId: 'app-b' })
-    replacement.frame('subscribed')
-    expect(snapshot).toHaveBeenLastCalledWith({ throughSeq: '9' })
-    expect(replacement.outbound[0]).toMatchObject({ type: 'subscribe', payload: { afterSeq: '9' } })
-    expect(state).toHaveBeenLastCalledWith('online', 'app-b')
 
-    channel.disconnect()
+    expect(TestSocket.instances).toHaveLength(2)
+    expect(loadSnapshot).toHaveBeenCalledTimes(1)
+    const second = TestSocket.instances[1]
+    second.frame('server.hello', { instanceId: 'app-b' })
+    expect(second.outbound[0]).toMatchObject({ type: 'subscribe', payload: { afterSeq: '6' } })
+
+    connection.disconnect()
+  })
+
+  it('游标早于保留窗口时退回重新读取快照', async () => {
+    const loadSnapshot = vi.fn()
+      .mockResolvedValueOnce({ throughSeq: '5' })
+      .mockResolvedValueOnce({ throughSeq: '900' })
+    const connection = channel(loadSnapshot as never)
+
+    await vi.advanceTimersByTimeAsync(0)
+    const first = TestSocket.instances[0]
+    first.frame('server.hello')
+    first.frame('system.error', { code: 'CURSOR_EXPIRED' })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(loadSnapshot).toHaveBeenCalledTimes(2)
+    const second = TestSocket.instances[1]
+    second.frame('server.hello')
+    expect(second.outbound[0]).toMatchObject({ type: 'subscribe', payload: { afterSeq: '900' } })
+
+    connection.disconnect()
+  })
+
+  it('服务端要求重新同步（未确认缓冲溢出）时重装快照', async () => {
+    const loadSnapshot = vi.fn()
+      .mockResolvedValueOnce({ throughSeq: '5' })
+      .mockResolvedValueOnce({ throughSeq: '42' })
+    const connection = channel(loadSnapshot as never)
+
+    await vi.advanceTimersByTimeAsync(0)
+    TestSocket.instances[0].frame('server.hello')
+    TestSocket.instances[0].frame('subscribed')
+    TestSocket.instances[0].frame('sync.required', { reason: 'BUFFER_OVERFLOW' })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(loadSnapshot).toHaveBeenCalledTimes(2)
+    const second = TestSocket.instances[1]
+    second.frame('server.hello')
+    expect(second.outbound[0]).toMatchObject({ type: 'subscribe', payload: { afterSeq: '42' } })
+
+    connection.disconnect()
   })
 })

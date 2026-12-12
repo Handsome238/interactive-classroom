@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { request } from '../../shared/api/client'
 import type { components } from '../../shared/api/generated'
@@ -13,6 +13,13 @@ const router = useRouter()
 const joinCode = ref('')
 const busy = ref(false)
 const error = ref('')
+const alertElement = ref<HTMLElement | null>(null)
+
+/** 加入失败时把焦点移到错误提示，键盘用户不必自己寻找错误位置。 */
+watch(error, value => {
+  if (!value) return
+  void nextTick(() => alertElement.value?.focus())
+})
 
 async function join() {
   if (busy.value) return
@@ -51,9 +58,13 @@ async function join() {
         minlength="6"
         maxlength="6"
         autocomplete="off"
+        :aria-invalid="error ? 'true' : undefined"
+        :aria-describedby="error ? 'join-error' : undefined"
         required
       />
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <p v-if="error" id="join-error" ref="alertElement" class="error" role="alert" tabindex="-1">
+        {{ error }}
+      </p>
       <button :disabled="busy">{{ busy ? '正在加入…' : '加入课堂' }}</button>
     </form>
     <p v-if="route.query.removed === '1'" role="status">你已离开这个课堂，或课堂访问已被撤销。</p>
