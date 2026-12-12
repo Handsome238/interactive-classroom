@@ -26,15 +26,18 @@ public class RoomWakeupDispatcher {
             state.listeners.remove(registration);
             return state.listeners.isEmpty() ? null : state;
         });
-        try {
-            synchronized (subscriptions) {
-                if (subscriptions.observedSeq > 0) {
-                    callback.accept(Long.toString(subscriptions.observedSeq));
-                }
+        long observed;
+        synchronized (subscriptions) {
+            observed = subscriptions.observedSeq;
+        }
+        if (observed > 0) {
+            // 与 wakeup 同理：回调不在监视器内执行。
+            try {
+                callback.accept(Long.toString(observed));
+            } catch (RuntimeException e) {
+                subscription.close();
+                throw e;
             }
-        } catch (RuntimeException e) {
-            subscription.close();
-            throw e;
         }
         return subscription;
     }
@@ -49,23 +52,31 @@ public class RoomWakeupDispatcher {
             return;
         }
         long upperBound = Long.parseLong(roomSeq);
+        java.util.List<Registration> listeners;
         synchronized (subscriptions) {
             if (upperBound <= subscriptions.observedSeq) {
                 return;
             }
-            RuntimeException failure = null;
-            for (var registration : subscriptions.listeners) {
-                try {
-                    registration.callback.accept(Long.toString(upperBound));
-                } catch (RuntimeException e) {
-                    failure = e;
-                }
+            // 锁内只拷贝监听者，回调必须在监视器之外执行：回调链会进入连接的 connection.lock，
+            // 若在监视器内调用，会与 connection.lock 形成锁顺序反转，使 4 个网关线程全部停摆。
+            listeners = java.util.List.copyOf(subscriptions.listeners);
+        }
+        RuntimeException failure = null;
+        for (var registration : listeners) {
+            try {
+                registration.callback.accept(Long.toString(upperBound));
+            } catch (RuntimeException e) {
+                failure = e;
             }
-            if (failure != null) {
-                // 失败时不推进上界，允许重投或巡检再次唤醒。
-                throw failure;
+        }
+        if (failure != null) {
+            // 失败时不推进上界，允许重投或巡检再次唤醒。
+            throw failure;
+        }
+        synchronized (subscriptions) {
+            if (upperBound > subscriptions.observedSeq) {
+                subscriptions.observedSeq = upperBound;
             }
-            subscriptions.observedSeq = upperBound;
         }
     }
 

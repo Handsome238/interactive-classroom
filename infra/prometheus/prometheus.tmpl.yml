@@ -1,0 +1,26 @@
+# Prometheus 抓取配置模板。
+# compose.observability.yml 在启动时用 sed 把 __MANAGEMENT_USER__ 替换成实际用户名，
+# 并把管理端口密码写入 password_file，避免把凭证写进仓库或配置文件。
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+  external_labels:
+    environment: local-compose
+
+scrape_configs:
+  # 两个后端实例的管理端口：健康探针之外，这里提供教学演示需要的业务指标。
+  - job_name: classroom-app
+    metrics_path: /actuator/prometheus
+    basic_auth:
+      username: __MANAGEMENT_USER__
+      password_file: /tmp/management_password
+    static_configs:
+      - targets: ["app-a:8081", "app-b:8081"]
+        labels:
+          service: classroom-backend
+
+  # Prometheus 自身的运行指标，便于确认抓取任务本身健康。
+  - job_name: prometheus
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -1,0 +1,42 @@
+# 观测扩展：Prometheus 抓取两个后端实例的管理端口（8081），提供长期指标与验收证据。
+#
+# 只在需要指标截图或对账时启动，不影响基础课堂环境：
+#   docker compose -f compose.yml -f compose.observability.yml up -d --wait
+#   docker compose -f compose.yml -f compose.observability.yml down
+#
+# 管理端口使用 HTTP Basic（OPS 角色）；凭证不写进仓库：
+# 启动时把 MANAGEMENT_PASSWORD 写入 password_file，再把用户名替换进配置模板。
+services:
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        printf '%s' "$$MANAGEMENT_PASSWORD" > /tmp/management_password
+        sed "s|__MANAGEMENT_USER__|$$MANAGEMENT_USER|g" \
+          /etc/prometheus/prometheus.tmpl.yml > /tmp/prometheus.yml
+        exec /bin/prometheus \
+          --config.file=/tmp/prometheus.yml \
+          --storage.tsdb.path=/prometheus \
+          --storage.tsdb.retention.time=7d
+    environment:
+      MANAGEMENT_USER: ${MANAGEMENT_USER:?Required}
+      MANAGEMENT_PASSWORD: ${MANAGEMENT_PASSWORD:?Required}
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q -O /dev/null http://127.0.0.1:9090/-/healthy || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      app-a: { condition: service_healthy }
+      app-b: { condition: service_healthy }
+    networks: [classroom]
+volumes:
+  prometheus-data:

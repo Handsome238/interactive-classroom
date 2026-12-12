@@ -227,11 +227,11 @@
   {
     "id": "API_46",
     "owner": "H",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   },
   {
     "id": "API_47",
     "owner": "H",
-    "status": "待实现"
+    "status": "已实现（MySQL验证）"
   }
 ]

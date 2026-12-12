@@ -42,14 +42,38 @@ cd backend
 
 测试使用真实 MySQL 和 Flyway，不会改为 H2。未设置这些环境变量时使用 Docker/Testcontainers；Docker 不可用会报错，不会跳过测试。`TwoNodeClassroomIT` 在测试进程内启动两个独立 Spring/Tomcat 实例，绑定本机随机端口，完成 HTTP 验证后自动关闭。
 
-## 节点故障演示入口
+## 故障演练矩阵
+
+`tools/fault-drill.mjs` 覆盖四类故障，每轮自动采样「实例健康状态 + 待发事件数」，结束后自动恢复环境，并把时间线写入 `artifacts/faults/<时间戳>-<场景>.json`：
+
+```powershell
+node tools/fault-drill.mjs --scenario app-node --instance app-a   # T04 应用实例宕机
+node tools/fault-drill.mjs --scenario broker                      # T06 消息组件中断
+node tools/fault-drill.mjs --scenario redis                       # T07 缓存清空
+node tools/fault-drill.mjs --scenario network --instance app-a    # 4.3 网络断开
+node tools/fault-drill.mjs --scenario all                         # 依次跑全部
+```
+
+| 场景 | 注入方式 | 必须观察到的结果 |
+|---|---|---|
+| `app-node` | `docker compose stop/start <实例>` | 目标实例停止；另一实例全程 `healthy`；恢复后重新 `healthy` 并记录恢复耗时 |
+| `broker` | `docker compose pause/unpause rabbitmq` | 中断期间两个实例**仍然 `healthy`**（不因消息组件短暂中断被判死），恢复后继续发布 |
+| `redis` | `redis-cli FLUSHDB` | 清空后 `DBSIZE=0`，两个实例保持 `healthy`，心跳键在 10 秒内自动重建 |
+| `network` | `docker network disconnect/connect` | 目标实例 readiness 转 `unhealthy`；另一实例保持 `healthy`；重连后恢复并记录耗时 |
+
+注意两点：
+
+- **`network` 场景较慢**：应用健康检查是 `retries: 12 / interval: 10s`，断开网络后要累计 12 次失败才会被判 `unhealthy`，实测约 170 秒。这不是缺陷，是刻意让单次抖动不触发状态翻转。
+- **`outboxPending` 需要业务流量才有意义**：故障期间没有新事件时它保持 0。要验证「消息中断期间积压、恢复后补齐」，先制造一轮课堂事件（B 的答题链路就绪后），再跑 `broker` 场景。
+
+单个实例的手工启停仍可用：
 
 ```powershell
 powershell -File tools/fault-app.ps1 -Instance app-a -Action stop
 powershell -File tools/fault-app.ps1 -Instance app-a -Action start
 ```
 
-脚本仅操作 app-a/app-b，不删除容器数据卷。当前可验证剩余节点继续读取共享 HTTP 会话、课堂状态与当前快照；完整的课堂续课演示还需 C/F 的 WebSocket 补齐与 B 的答案接口。G 的历史快照与回放接口（API-42/43）已可用，可在故障恢复后定位到同一课堂序号并核对状态。
+该脚本仅操作 app-a/app-b，不删除容器数据卷。
 
 ## 举手、连麦与互动恢复
 
@@ -89,6 +113,28 @@ docker compose --profile media ps
 2. 在部署主机执行 `docker compose stop app-a`。若被观察的浏览器连接到 `app-b`，本轮改为关闭 `app-b`。从发起关闭开始计时。浏览器应自动收到来自另一实例的 `server.hello`，并在 30 秒内恢复当前页面。观察端无需刷新或重新登录。
 3. 在文字场景中确认仍是同一 `callId`、旧消息不重复出现且双方可再发一条消息，随后正常结束互动。在举手场景中确认教师仍能看到原等待项，学生仍能撤回。记录故障前后实例、恢复耗时、互动标识和观察结果。每轮用 `docker compose start app-a` 或 `docker compose start app-b` 恢复被关闭的实例，确认两个实例正常后再进行下一轮。
 
+## 事实对账
+
+`tools/reconcile.mjs` 把「API 看到的」「数据库里存的」「回放读到的」三份表示逐项对齐，对应计划书 10.2 的「答案完整性」「回放一致性」：
+
+```powershell
+node tools/reconcile.mjs                    # 自动选教师最近创建的课堂
+node tools/reconcile.mjs --room <roomId>    # 指定课堂
+node tools/reconcile.mjs --no-db            # 只做纯 API 对账（不查数据库）
+```
+
+| 编号 | 检查 | 口径 |
+|---|---|---|
+| C1 | `classroom_writer.last_seq` = 快照 `throughSeq` = `MAX(room_seq)` | 三处写序号上界必须一致 |
+| C2 | 事件序号单调、无重复、`scannedThroughSeq` 到达上界 | 分页拉取全量事件，逐条校验 |
+| C3 | API 事件数 = 数据库 `room_event` 条数 | 教师视角应看到全部事件 |
+| C4 | 本课堂 outbox 无未发布记录 | `status <> 'PUBLISHED'` 计数为 0 |
+| C5 | `/replay` 的 `headSeq` = 实时快照 `throughSeq` | 回放上界与实时一致 |
+| C6 | 学生视角不含他人私有事件，且游标仍推进到上界 | 权限过滤不改变扫描区间（接口文档 5.4） |
+| C7 | 成功回执集合 = 数据库 `answer` 集合 | 答题链路就绪后自动启用，当前 SKIP |
+
+证据写入 `artifacts/reconcile/<时间戳>-<roomId>.json`；任一检查失败时退出码为 1，可直接接进 CI 或验收脚本。
+
 ## 功能与性能验收交接
 
 H 按项目计划书第十章实现压测；此处不预填“已达标”数据。保存代码提交号、硬件/容器配额、网络条件、原始样本、样本量、失败率、P50/P95/P99 和数据库对账结果。
@@ -96,6 +142,34 @@ H 按项目计划书第十章实现压测；此处不预填“已达标”数据
 核心场景为 200 名学生集中提交；答案至教师绘制 P99 < 1 秒、举手至提示 P99 < 300 毫秒、节点恢复目标 30 秒。这些是计划目标。端到端耗时用同一测量控制器时钟，不直接相减两台未校准电脑的时间。
 
 必须包括重复提交、截止竞争、提交成功响应丢失、事务提交后通知前宕机、Redis 清空、空可见事件批次、权限撤销、慢客户端和历史公布状态回放。每个业务模块完成后把对应真实场景加入测试，不用空断言或固定响应充数。
+
+## 指标采集（Prometheus）
+
+两个后端实例在管理端口 8081 暴露 `/actuator/prometheus`，需要 HTTP Basic（`MANAGEMENT_USER` / `MANAGEMENT_PASSWORD`，角色 `OPS`）。基础环境不启动抓取端；需要指标证据时叠加观测扩展：
+
+```powershell
+docker compose -f compose.yml -f compose.observability.yml up -d --wait --wait-timeout 240
+docker compose -f compose.yml -f compose.observability.yml ps
+```
+
+- 打开 <http://127.0.0.1:9090>，在 **Status → Targets** 中确认 `classroom-app` 的两个目标都是 `UP`。
+- 常用查询：`classroom_outbox_pending`、`classroom_ws_connections`、`classroom_outbox_oldest_age_seconds`、`classroom_idempotent_replays_total`、`histogram_quantile(0.99, rate(classroom_answer_to_render_seconds_bucket[5m]))`。
+- 页面查询 `histogram_quantile` 前，`classroom_answer_to_render_seconds` 需要先有样本：教师端或压测控制器调用 `API-47` 上报。
+- 凭证不写入仓库：容器启动时把 `MANAGEMENT_PASSWORD` 写入 `password_file`，再把 `MANAGEMENT_USER` 替换进 `infra/prometheus/prometheus.tmpl.yml`。
+- 数据保留 7 天，卷名为 `prometheus-data`；停止抓取端用 `docker compose -f compose.yml -f compose.observability.yml down`（不加 `-v` 保留数据）。
+- 抓取端只绑定 `127.0.0.1:9090`，不对外发布；课堂入口仍只有 Nginx 的 443。
+
+### 不起 Prometheus 也能出证据
+
+拉不到 `prom/prometheus` 镜像时（例如镜像仓库不稳定），直接抓两个实例的管理端口即可得到同一批指标：
+
+```powershell
+node tools/metrics-snapshot.mjs
+```
+
+脚本从 `.env` 读取 `MANAGEMENT_USER` / `MANAGEMENT_PASSWORD`，用 Basic 认证请求 `127.0.0.1:18091` 与 `127.0.0.1:18092` 的 `/actuator/prometheus`，把原始文本存到 `artifacts/metrics/<时间戳>-<实例>.prom`（`artifacts/` 已被忽略），并在终端打印本项目业务指标的摘要。
+
+注意 Micrometer 指标是**实例级**的：一次上报只落在被分发到的那个实例上，跨实例的完整数值需要两个文件相加，或交给 Prometheus 聚合。报告里要写明这一点。
 
 ## 本次基线的验证记录
 

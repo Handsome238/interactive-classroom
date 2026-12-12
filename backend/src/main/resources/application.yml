@@ -108,3 +108,5 @@ app:
     enabled: ${SEED_ENABLED:false}
     teacher-password: ${SEED_TEACHER_PASSWORD:}
     student-password: ${SEED_STUDENT_PASSWORD:}
+    # 预置学生数量：压测需要 200 名不同学生（作答资格按 user 计）；默认 1 保持既有演示行为。
+    student-count: ${SEED_STUDENT_COUNT:1}
