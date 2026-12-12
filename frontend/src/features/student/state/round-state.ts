@@ -26,51 +26,55 @@ function version(payload: Payload, fallback: number): number {
 }
 
 /**
- * 客户端的事件→状态函数，语义与后端的 `RoomStateApplier` 保持一致。
+ * 单个轮次事件的状态推进，实时课堂与回放共用。
  *
- * 两个关键点：
- * 1. `ROUND_CLOSED` / `ROUND_REVEALED` 的载荷只有 `roundId`、`version`、`solution`，
- *    没有完整轮次。因此这里做部分合并，**保留开题时按本人排列的选项顺序**——
- *    若整体替换成事件里的选项，学生会看到顺序跳变。
- * 2. `ROUND_OPENED` 携带完整轮次；换到新轮次时清空本人旧作答。
+ * 关键点：`ROUND_CLOSED` / `ROUND_REVEALED` 的载荷只有 `roundId`、`version`、`solution`，
+ * 没有完整轮次。因此这里做部分合并，**保留开题时按本人排列的选项顺序**——若整体替换成
+ * 事件里的选项，学生会看到顺序跳变。
  */
+export function applyRoundEvent(round: Round | null, event: RoomEvent): Round | null {
+  const payload = event.payload as Payload
+  switch (event.type) {
+    case 'ROUND_CREATED':
+    case 'ROUND_OPENED': {
+      const next = payload.round as Round | undefined
+      return next ?? round
+    }
+    case 'ROUND_CLOSED': {
+      if (!round || payload.roundId !== round.roundId) return round
+      return { ...round, state: 'CLOSED', version: version(payload, round.version) }
+    }
+    case 'ROUND_REVEALED': {
+      if (!round || payload.roundId !== round.roundId) return round
+      return {
+        ...round,
+        state: 'REVEALED',
+        version: version(payload, round.version),
+        solution: (payload.solution as Round['solution']) ?? round.solution,
+      }
+    }
+    default:
+      return round
+  }
+}
+
+/** 客户端的事件→状态函数，语义与后端 `RoomStateApplier` 保持一致。 */
 export function reduceRound(state: RoundState, events: RoomEvent[], viewerId: string): RoundState {
   let round = state.round
   let myAnswer = state.myAnswer
 
   for (const event of events) {
-    const payload = event.payload as Payload
-    switch (event.type) {
-      case 'ROUND_OPENED': {
-        const next = payload.round as Round | undefined
-        if (!next) break
-        if (next.roundId !== round?.roundId) myAnswer = null
-        round = next
-        break
-      }
-      case 'ROUND_CLOSED': {
-        if (!round || payload.roundId !== round.roundId) break
-        round = { ...round, state: 'CLOSED', version: version(payload, round.version) }
-        break
-      }
-      case 'ROUND_REVEALED': {
-        if (!round || payload.roundId !== round.roundId) break
-        round = {
-          ...round,
-          state: 'REVEALED',
-          version: version(payload, round.version),
-          solution: (payload.solution as Round['solution']) ?? round.solution,
-        }
-        break
-      }
-      case 'ANSWER_ACCEPTED': {
-        if (payload.userId !== viewerId) break
+    const next = applyRoundEvent(round, event)
+    // 换到新轮次时清空本人旧作答。
+    if (event.type === 'ROUND_OPENED' && next && next.roundId !== round?.roundId) myAnswer = null
+    round = next
+
+    if (event.type === 'ANSWER_ACCEPTED') {
+      const payload = event.payload as Payload
+      if (payload.userId === viewerId) {
         const answer = payload.answer as Answer | undefined
         if (answer) myAnswer = answer
-        break
       }
-      default:
-        break
     }
   }
 

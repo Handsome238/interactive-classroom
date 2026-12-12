@@ -111,6 +111,9 @@ async function leave() {
         {{ connection === 'online' ? '已连接' : connection === 'connecting' ? '正在连接…' : '连接已断开，正在重连…' }}
         <template v-if="instanceId">（{{ instanceId }}）</template>
       </span>
+      <button type="button" class="secondary" @click="router.push({ name: 'student-replay', params: { roomId } })">
+        课堂回放
+      </button>
       <button type="button" class="secondary" :disabled="busy" @click="leave">
         {{ busy ? '正在离开…' : '离开课堂' }}
       </button>
