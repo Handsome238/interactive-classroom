@@ -1,4 +1,5 @@
 import type { components } from './generated'
+import { observeServerTime } from './server-clock'
 export type User = components['schemas']['User']
 export type Session = components['schemas']['Session']
 type ErrorBody = components['schemas']['ApiError']
@@ -38,7 +39,10 @@ export async function request<T>(path: string, options: {
     throw new ApiFailure(response.status, error?.code ?? 'GATEWAY_ERROR', error?.message ?? `请求失败（HTTP ${response.status}）`, error?.requestId, response.headers.get('Retry-After'))
   }
   if (!payload || (payload as Envelope<T>).code !== 'OK') throw new ApiFailure(response.status, 'INVALID_RESPONSE', '响应不符合接口契约')
-  return (payload as Envelope<T>).data
+  const envelope = payload as Envelope<T>
+  // 每个成功响应都校准一次服务端时间，供倒计时与截止判断使用。
+  observeServerTime(envelope.serverTime)
+  return envelope.data
 }
 export async function login(username: string, password: string): Promise<Session> {
   const value = await request<Session>('/auth/login', { method: 'POST', body: { username, password } })
