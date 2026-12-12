@@ -1,20 +1,47 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiFailure, request } from '../../shared/api/client'
 import type { components } from '../../shared/api/generated'
+import { createRoomSession, type RoomSession } from '../../shared/realtime/room-session'
 import WorkspaceShell from '../../shared/components/WorkspaceShell.vue'
 import { currentUser } from '../../shared/session'
 import InteractionPanel from '../interaction/InteractionPanel.vue'
 import { teacherFailureText } from '../teacher/api/errors'
 import { beginOperation, completeOperation } from '../teacher/api/idempotency'
 
+type Room = components['schemas']['Room']
+type Snapshot = components['schemas']['Snapshot']
+
 const route = useRoute()
 const router = useRouter()
 const roomId = computed(() => String(route.params.roomId))
-const room = ref<components['schemas']['Room'] | null>(null)
+const room = ref<Room | null>(null)
+const session = shallowRef<RoomSession | null>(null)
 const busy = ref(false)
 const error = ref('')
+let detachSnapshot: (() => void) | undefined
+
+/** 页面层持有唯一连接；答题区与互动面板共用同一份快照和游标。 */
+function open(id: string) {
+  detachSnapshot?.()
+  session.value?.disconnect()
+  const created = createRoomSession(id, signal => request<Snapshot>(`/rooms/${id}/snapshot`, { signal }))
+  session.value = created
+  detachSnapshot = created.onSnapshot(value => { room.value = value.room })
+}
+
+open(roomId.value)
+watch(roomId, id => {
+  room.value = null
+  open(id)
+})
+
+onBeforeUnmount(() => {
+  detachSnapshot?.()
+  session.value?.disconnect()
+  session.value = null
+})
 
 function closed(code: number) {
   if (code === 4401) {
@@ -50,11 +77,12 @@ async function leave() {
     </button>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <InteractionPanel
-      v-if="currentUser"
+      v-if="currentUser && session"
       :key="roomId"
       :room-id="roomId"
       :user-id="currentUser.userId"
       :relay-only="route.query.rtcRelayOnly === '1'"
+      :session="session"
       role="STUDENT"
       @room="room = $event"
       @closed="closed"

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiFailure, request } from '../../shared/api/client'
 import type { components } from '../../shared/api/generated'
 import { connectRoom, type ConnectionState, type IncomingSignal } from '../../shared/realtime/room-connection'
+import type { RoomSession } from '../../shared/realtime/room-session'
 import { parseSeq, type RoomEvent } from '../../shared/realtime/protocol'
 import { teacherFailureText } from '../teacher/api/errors'
 import { beginOperation, completeOperation } from '../teacher/api/idempotency'
@@ -23,6 +24,8 @@ const props = defineProps<{
   role: 'TEACHER' | 'STUDENT'
   students?: Student[]
   relayOnly?: boolean
+  /** 页面已建立的共享实时会话；提供后本面板不再自建连接。 */
+  session?: RoomSession
 }>()
 const emit = defineEmits<{
   room: [room: Room]
@@ -47,6 +50,7 @@ const rtcPath = ref<RtcPath>('unknown')
 const mediaStatus = ref('off')
 let remoteStream: MediaStream | null = null
 let connection: ReturnType<typeof connectRoom> | undefined
+let detach: Array<() => void> = []
 let pendingSignals: IncomingSignal[] = []
 const pendingAutomatic = new Set<string>()
 
@@ -67,7 +71,7 @@ const otherParticipant = computed(() => {
 
 const media = new RoomAudio(props.userId, props.relayOnly ?? false, {
   config: callId => readRtcConfig(props.roomId, callId),
-  send: signal => connection?.send(signal) ?? false,
+  send: signal => props.session?.send(signal) ?? connection?.send(signal) ?? false,
   remoteAudio: stream => {
     remoteStream = stream
     playbackBlocked.value = false
@@ -162,36 +166,59 @@ function applyEvents(events: RoomEvent[]) {
   }
 }
 
+function handleSignal(frame: IncomingSignal) {
+  if (call.value?.state === 'INVITED' && call.value.callId === frame.payload.callId) {
+    if (pendingSignals.length < 128) pendingSignals.push(frame)
+  } else {
+    media.receive(frame)
+  }
+}
+
+function applySnapshot(value: Schemas['Snapshot']) {
+  updateRoom(value.room)
+  hands.value = value.hands
+  messages.value = value.recentMessages
+  updateActiveCall(value.activeCall)
+}
+
+function closeMedia(code: number) {
+  media.close()
+  emit('closed', code)
+}
+
 onMounted(() => {
+  if (props.session) {
+    const session = props.session
+    detach.push(session.onSnapshot(applySnapshot))
+    detach.push(session.onEvents(applyEvents))
+    detach.push(session.onSignal(handleSignal))
+    detach.push(session.onClosed(closeMedia))
+    detach.push(watch(session.state, value => {
+      connectionState.value = value
+      media.setOnline(value === 'online')
+    }, { immediate: true }))
+    detach.push(watch(session.instanceId, value => {
+      if (value) instanceId.value = value
+    }, { immediate: true }))
+    return
+  }
   connection = connectRoom(props.roomId, {
     loadSnapshot: signal => request<Schemas['Snapshot']>(`/rooms/${props.roomId}/snapshot`, { signal }),
-    snapshot: snapshot => {
-      updateRoom(snapshot.room)
-      hands.value = snapshot.hands
-      messages.value = snapshot.recentMessages
-      updateActiveCall(snapshot.activeCall)
-    },
+    snapshot: applySnapshot,
     events: applyEvents,
-    signal: frame => {
-      if (call.value?.state === 'INVITED' && call.value.callId === frame.payload.callId) {
-        if (pendingSignals.length < 128) pendingSignals.push(frame)
-      } else {
-        media.receive(frame)
-      }
-    },
+    signal: handleSignal,
     state: (state, instance) => {
       connectionState.value = state
       if (instance) instanceId.value = instance
       media.setOnline(state === 'online')
     },
-    closed: code => {
-      media.close()
-      emit('closed', code)
-    },
+    closed: closeMedia,
   })
 })
 
 onBeforeUnmount(() => {
+  for (const off of detach) off()
+  detach = []
   connection?.disconnect()
   media.close()
 })
