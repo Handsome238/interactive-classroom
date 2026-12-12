@@ -11,10 +11,12 @@ import InteractionPanel from '../interaction/InteractionPanel.vue'
 import { teacherFailureText } from '../teacher/api/errors'
 import { beginOperation, completeOperation } from '../teacher/api/idempotency'
 import RoundCard from './components/RoundCard.vue'
+import { createAnswerSubmitter } from './state/answer-submit'
 import { canAnswer, emptyRoundState, reduceRound, snapshotToRoundState, type RoundState } from './state/round-state'
 
 type Room = components['schemas']['Room']
 type Snapshot = components['schemas']['Snapshot']
+type Answer = components['schemas']['Answer']
 
 const route = useRoute()
 const router = useRouter()
@@ -39,6 +41,78 @@ const remaining = computed(() => {
   return deadlineAt ? remainingMs(deadlineAt) : null
 })
 const answerable = computed(() => canAnswer(round.value, remaining.value))
+const submitted = computed(() => {
+  const answer = roundState.value.myAnswer
+  const current = round.value
+  return answer && current && answer.roundId === current.roundId ? answer : null
+})
+const canSubmit = computed(() => answerable.value && !submitted.value && selected.value.length > 0)
+
+const DRAFT_PREFIX = 'classroom:student:draft:'
+
+function draftKey(): string | null {
+  const current = round.value
+  return current ? `${DRAFT_PREFIX}${roomId.value}:${current.roundId}` : null
+}
+
+function readDraft(): string[] {
+  const key = draftKey()
+  if (!key) return []
+  try {
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function clearDraft(): void {
+  const key = draftKey()
+  if (!key) return
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    // 隐私模式下不可写，忽略即可：草稿只是恢复提示。
+  }
+}
+
+/** 保留未确认的选择：断线或刷新后回填，避免一次重试变成第二次作答。 */
+watch(selected, ids => {
+  const key = draftKey()
+  if (!key || submitted.value) return
+  try {
+    if (ids.length) sessionStorage.setItem(key, JSON.stringify(ids))
+    else sessionStorage.removeItem(key)
+  } catch {
+    // 忽略存储失败
+  }
+})
+
+const {
+  phase: submitPhase,
+  message: submitMessage,
+  send: sendAnswer,
+  reconcile: reconcileAnswer,
+  reset: resetSubmitter,
+} = createAnswerSubmitter({
+  submit: (optionIds, key) => {
+    const current = round.value
+    if (!current) return Promise.reject(new Error('本轮已不存在'))
+    return request<Answer>(`/rooms/${roomId.value}/rounds/${current.roundId}/answers`, {
+      method: 'POST',
+      body: { selectedOptionIds: optionIds },
+      idempotencyKey: key,
+    })
+  },
+  readMine: async () => {
+    const current = round.value
+    if (!current) return null
+    const page = await request<{ answer: Answer | null }>(
+      `/rooms/${roomId.value}/rounds/${current.roundId}/answers/me`,
+    )
+    return page.answer ?? null
+  },
+})
 
 /** 页面层持有唯一连接；答题区与互动面板共用同一份快照和游标。 */
 function open(id: string) {
@@ -61,10 +135,25 @@ watch(roomId, id => {
   room.value = null
   roundState.value = emptyRoundState
   selected.value = []
+  resetSubmitter()
   open(id)
 })
-// 换到新轮次时清空上一轮的选择；同一轮次重连后保留。
-watch(() => round.value?.roundId, () => { selected.value = [] })
+
+// 换到新轮次：清空提交状态，回填本地草稿；已提交时以服务端回执为准。
+watch(() => round.value?.roundId, () => {
+  resetSubmitter()
+  selected.value = readDraft()
+})
+
+// 重新连上后先核对：可能上一次提交已经落库，只是响应丢了。
+watch(connection, state => {
+  if (state !== 'online' || !round.value || submitted.value) return
+  void reconcileAnswer().then(answer => {
+    if (!answer) return
+    roundState.value = { ...roundState.value, myAnswer: answer }
+    clearDraft()
+  })
+})
 
 // 用递增计数触发重算，不依赖本地系统时间；真正的时间来自 server-clock 的单调时钟。
 ticker = window.setInterval(() => { tick.value += 1 }, 500)
@@ -76,6 +165,20 @@ onBeforeUnmount(() => {
   session.value?.disconnect()
   session.value = null
 })
+
+async function submitChoice() {
+  const current = round.value
+  if (!current || !canSubmit.value) return
+  const operation = beginOperation(
+    `${currentUser.value?.userId}:${roomId.value}:${current.roundId}:answer`,
+    { selectedOptionIds: selected.value },
+  )
+  const answer = await sendAnswer(selected.value, operation.key)
+  if (!answer) return
+  completeOperation(operation)
+  roundState.value = { ...roundState.value, myAnswer: answer }
+  clearDraft()
+}
 
 function closed(code: number) {
   if (code === 4401) {
@@ -123,11 +226,15 @@ async function leave() {
     <RoundCard
       v-if="round"
       :round="round"
-      :selected="selected"
+      :selected="submitted ? submitted.selectedOptionIds : selected"
       :remaining="remaining"
-      :submitted="roundState.myAnswer"
+      :submitted="submitted"
       :disabled="!answerable"
+      :phase="submitPhase"
+      :can-submit="canSubmit"
+      :message="submitMessage"
       @select="selected = $event"
+      @submit="submitChoice"
     />
     <p v-else class="waiting">等待老师发布题目…</p>
 

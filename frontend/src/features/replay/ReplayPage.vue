@@ -139,6 +139,9 @@ onMounted(open)
         :remaining="null"
         :submitted="state.myAnswer && state.myAnswer.roundId === state.activeRound.roundId ? state.myAnswer : null"
         :disabled="true"
+        phase="idle"
+        :can-submit="false"
+        message=""
       />
       <p v-else class="empty">此刻课堂还没有开题。</p>
 

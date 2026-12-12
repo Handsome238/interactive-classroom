@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { components } from '../../../shared/api/generated'
+import type { SubmitPhase } from '../state/answer-submit'
 
 type Round = components['schemas']['Round']
 type Answer = components['schemas']['Answer']
@@ -11,8 +12,11 @@ const props = defineProps<{
   remaining: number | null
   submitted: Answer | null
   disabled: boolean
+  phase: SubmitPhase
+  canSubmit: boolean
+  message: string
 }>()
-const emit = defineEmits<{ select: [optionIds: string[]] }>()
+const emit = defineEmits<{ select: [optionIds: string[]]; submit: [] }>()
 
 const multiple = computed(() => props.round.type === 'MULTIPLE')
 const revealed = computed(() => props.round.state === 'REVEALED')
@@ -98,6 +102,20 @@ function optionClass(optionId: string) {
       已提交，服务端受理时间 {{ new Date(submitted.acceptedAt).toLocaleTimeString() }}
     </p>
 
+    <div v-if="round.state === 'OPEN' && !submitted" class="submit-row">
+      <button
+        type="button"
+        :disabled="!canSubmit || selected.length === 0 || phase === 'submitting'"
+        @click="emit('submit')"
+      >
+        {{ phase === 'submitting' ? '正在确认…' : '提交答案' }}
+      </button>
+      <span v-if="phase === 'submitting'" class="hint" role="status">等收到服务端回执才算提交成功</span>
+      <span v-else-if="selected.length === 0" class="hint">先选择选项</span>
+    </div>
+
+    <p v-if="message" class="hint error-text" role="alert">{{ message }}</p>
+
     <p v-if="revealed && round.solution" class="solution">
       <strong>正确答案：</strong>{{ round.solution.correctOptionIds.join('、') }}
       <span v-if="round.solution.explanation">—— {{ round.solution.explanation }}</span>
@@ -125,5 +143,8 @@ header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-
 .mark { color: #1b6b4a; font-weight: 700; }
 .notice { padding: 8px 12px; border-radius: 8px; background: #fdf6e3; color: #7a5b1b; }
 .submitted { margin: 16px 0 0; color: #1b6b4a; }
+.submit-row { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+.hint { font-size: 13px; color: #6b7a74; }
+.error-text { color: #b3402f; }
 .solution { margin: 12px 0 0; padding: 12px; border-radius: 8px; background: #f3f8f5; }
 </style>
