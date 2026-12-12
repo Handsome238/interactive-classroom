@@ -9,12 +9,13 @@ F **没有独占的 HTTP 接口**，接入的是 A/B/C/D/G 已有的契约；后
 | 模块 / 入口 | 实现内容 |
 |---|---|
 | [room-session.ts](../../frontend/src/shared/realtime/room-session.ts) | 页面级**唯一** WS 连接。封装 `connectRoom`，把快照、事件批次、RTC 信令、关闭码分发给多个订阅者；后订阅者收到当前快照重放。 |
+| [room-connection.ts](../../frontend/src/shared/realtime/room-connection.ts) | 恢复策略按计划书 5.6：首次进入读快照安装 `throughSeq`；断线重连按已保存游标补齐，不重复拉快照；仅 `CURSOR_EXPIRED`/`CURSOR_AHEAD`/`sync.required`/`4408` 时退回重装快照。 |
 | [server-clock.ts](../../frontend/src/shared/api/server-clock.ts) | 用响应信封的 `serverTime` 建锚点，之后用 `performance.now()` 单调推进。改系统时间、页面切后台都不影响倒计时。`client.ts` 在每个成功响应上调用一次。 |
 | [StudentRoomPage.vue](../../frontend/src/features/student/StudentRoomPage.vue) | 学生课堂页：连接状态、当前题目、选项、倒计时、提交、去回放、离开。 |
-| [RoundCard.vue](../../frontend/src/features/student/components/RoundCard.vue) | 题干与选项渲染，单选/多选/判断；公布后标出正确选项与解释；键盘可达（`fieldset` + 原生 radio/checkbox）。 |
+| [RoundCard.vue](../../frontend/src/features/student/components/RoundCard.vue) | 题干与选项渲染，单选/多选/判断；公布后标出正确选项与解释；键盘可达（`fieldset` + 原生 radio/checkbox），提交失败时焦点移到错误提示。 |
 | [round-state.ts](../../frontend/src/features/student/state/round-state.ts) | 客户端事件→状态函数，与后端 `RoomStateApplier` 语义一致。 |
 | [answer-submit.ts](../../frontend/src/features/student/state/answer-submit.ts) | 四态提交状态机、错误分类、0.5/1/2/4/5 秒退避、重试前核对。 |
-| [ReplayPage.vue](../../frontend/src/features/replay/ReplayPage.vue) + [replay-state.ts](../../frontend/src/features/replay/replay-state.ts) | 学生端回放：按 G 的四步顺序接入，可拖动定位并重建当时的题目与作答。 |
+| [ReplayPage.vue](../../frontend/src/features/replay/ReplayPage.vue) + [replay-state.ts](../../frontend/src/features/replay/replay-state.ts) | 学生端回放：按 G 的四步顺序接入，可拖动定位并重建当时的题目、作答、举手队列、当前互动与课堂文字。 |
 
 提交过程严格区分「待提交 / 正在确认 / 已提交 / 本轮已截止」：**只有拿到 201 或 200 回执才算已提交**，请求发出、超时、断网都不算。
 
@@ -39,6 +40,9 @@ F **没有独占的 HTTP 接口**，接入的是 A/B/C/D/G 已有的契约；后
 6. **恢复顺序**：换轮次时清空提交状态并回填本地草稿；重新连上后若尚无回执则核对一次。
 7. **序号一律 BigInt**：`throughSeq`、`roomSeq`、`headSeq`、`firstSeq`、`snapshotSeq` 全部按十进制字符串比较。
 8. **公布前不猜答案**：`solution` 为 `null` 时界面不显示任何正确性推断。
+9. **恢复按游标补齐**：断线重连不再无条件重拉快照，只有本地游标不可用时才回到快照（计划书 5.6）。这样抖动重连的代价是补几条事件，而不是整份快照。
+10. **回放与实时共用状态函数**：`applyRoundEvent` 同时服务实时课堂与回放，队列按 `queueSeq` 用 BigInt 排序（计划书 7.3）。
+11. **键盘焦点**：加入课堂与提交答案失败时，焦点自动移到 `role="alert"` 的错误提示；输入框用 `aria-invalid` / `aria-describedby` 关联错误。
 
 ## 本地验证
 
@@ -56,6 +60,5 @@ npm run build
 ## 已知边界
 
 1. **无法端到端验证答题链路**：开题（API-26）与作答（API-29/30/25）属于 B，后端尚未实现任何 Question/Round/Answer 控制器。前端行为目前在单元测试中固定；B 交付后需要补一次真实浏览器联调。
-2. 回放页渲染题目、作答与课堂文字；举手队列与通话状态虽然已在 `replay-state.ts` 之外的事件里，但界面未展示，属后续增强。
-3. 回放不重现音频与心跳（符合契约）。
-4. 事件保留窗口清理尚未实现，因此 `CURSOR_EXPIRED` 目前只在快照缺失时出现。
+2. 回放页渲染题目、作答、举手队列、当前互动与课堂文字；不含音频与心跳（符合契约）。
+3. 事件保留窗口清理尚未实现，因此 `CURSOR_EXPIRED` 目前只在快照缺失时出现；一旦 H 或 C 接入清理，客户端的「退回重装快照」分支才真正被触发。
