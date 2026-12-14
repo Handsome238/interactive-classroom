@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import org.springframework.stereotype.Component;
 
@@ -17,23 +16,24 @@ public class RoomWakeupDispatcher {
     public Subscription register(String roomId, Consumer<String> callback) {
         String room = UUID.fromString(roomId).toString();
         var registration = new Registration(java.util.Objects.requireNonNull(callback));
-        var subscriptions = rooms.compute(room, (key, existing) -> {
+        long[] catchupSeq = new long[1];
+        rooms.compute(room, (key, existing) -> {
             var state = existing == null ? new RoomSubscriptions() : existing;
-            state.listeners.add(registration);
+            synchronized (state) {
+                state.listeners.add(registration);
+                catchupSeq[0] = Math.max(state.observedSeq, state.maxInFlight());
+            }
             return state;
         });
         Subscription subscription = () -> rooms.computeIfPresent(room, (key, state) -> {
-            state.listeners.remove(registration);
-            return state.listeners.isEmpty() ? null : state;
+            synchronized (state) {
+                state.listeners.remove(registration);
+                return state.listeners.isEmpty() ? null : state;
+            }
         });
-        long observed;
-        synchronized (subscriptions) {
-            observed = subscriptions.observedSeq;
-        }
-        if (observed > 0) {
-            // 与 wakeup 同理：回调不在监视器内执行。
+        if (catchupSeq[0] > 0) {
             try {
-                callback.accept(Long.toString(observed));
+                callback.accept(Long.toString(catchupSeq[0]));
             } catch (RuntimeException e) {
                 subscription.close();
                 throw e;
@@ -52,31 +52,38 @@ public class RoomWakeupDispatcher {
             return;
         }
         long upperBound = Long.parseLong(roomSeq);
+        InFlight token;
         java.util.List<Registration> listeners;
         synchronized (subscriptions) {
             if (upperBound <= subscriptions.observedSeq) {
                 return;
             }
-            // 锁内只拷贝监听者，回调必须在监视器之外执行：回调链会进入连接的 connection.lock，
-            // 若在监视器内调用，会与 connection.lock 形成锁顺序反转，使 4 个网关线程全部停摆。
+            token = new InFlight(upperBound);
+            subscriptions.inFlight.add(token);
             listeners = java.util.List.copyOf(subscriptions.listeners);
         }
+        // 回调会获取连接锁，必须在房间锁外执行。
         RuntimeException failure = null;
-        for (var registration : listeners) {
-            try {
-                registration.callback.accept(Long.toString(upperBound));
-            } catch (RuntimeException e) {
-                failure = e;
+        boolean completed = false;
+        try {
+            for (var registration : listeners) {
+                try {
+                    registration.callback.accept(Long.toString(upperBound));
+                } catch (RuntimeException e) {
+                    failure = e;
+                }
+            }
+            completed = true;
+        } finally {
+            synchronized (subscriptions) {
+                subscriptions.inFlight.remove(token);
+                if (completed && failure == null && upperBound > subscriptions.observedSeq) {
+                    subscriptions.observedSeq = upperBound;
+                }
             }
         }
         if (failure != null) {
-            // 失败时不推进上界，允许重投或巡检再次唤醒。
             throw failure;
-        }
-        synchronized (subscriptions) {
-            if (upperBound > subscriptions.observedSeq) {
-                subscriptions.observedSeq = upperBound;
-            }
         }
     }
 
@@ -93,8 +100,25 @@ public class RoomWakeupDispatcher {
     }
 
     private static final class RoomSubscriptions {
-        private final CopyOnWriteArrayList<Registration> listeners = new CopyOnWriteArrayList<>();
+        private final java.util.List<Registration> listeners = new java.util.ArrayList<>();
+        private final java.util.List<InFlight> inFlight = new java.util.ArrayList<>();
         private volatile long observedSeq;
+
+        private long maxInFlight() {
+            long max = 0;
+            for (var token : inFlight) {
+                max = Math.max(max, token.upperBound);
+            }
+            return max;
+        }
+    }
+
+    private static final class InFlight {
+        private final long upperBound;
+
+        private InFlight(long upperBound) {
+            this.upperBound = upperBound;
+        }
     }
 
     private static final class Registration {

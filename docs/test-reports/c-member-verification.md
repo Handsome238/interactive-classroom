@@ -1,19 +1,20 @@
 # C 模块验证记录
 
-日期：2026-12-11。负责人：C（刘毅，2024611096）。本机环境：Windows、JDK 21.0.13（`pom.xml` 的 enforcer 要求 JDK 17，本机按 `--release 17` 编译并以 `-Denforcer.skip=true` 运行）、Maven Wrapper 3.9.16、Node v24.21.0、临时专用 MySQL Community Server 8.0.46 测试库（Flyway 执行 V001、V101、V102；未修改已发布迁移）。CI 环境为 Ubuntu 24.04、Temurin JDK 17、Node 24.13.0、MySQL 8.4、Redis 7.4、RabbitMQ 4。
+日期：2026-12-14（首版 2026-12-11，本次补充 12-14 阻塞清单 P0 并发漏通知修复验证）。负责人：C（刘毅，2024611096）。本机环境：Windows、JDK 21.0.13（`pom.xml` 的 enforcer 要求 JDK 17，本机按 `--release 17` 编译并以 `-Denforcer.skip=true` 运行）、Maven Wrapper 3.9.16、Node v24.21.0、临时专用 MySQL Community Server 8.0.46 测试库（Flyway 执行 V001、V101、V102、V401；未修改已发布迁移）。CI 环境为 Ubuntu 24.04、Temurin JDK 17、Node 24.13.0、MySQL 8.4、Redis 7.4、RabbitMQ 4。
 
 ## 后端单元测试结果
 
-执行 `.\mvnw.cmd -B -ntp verify "-Denforcer.skip=true"`：**166 项单元测试全部通过，0 失败、0 跳过**（其中 C 模块专属测试 133 项 + 登录限流回归 1 项，共 **134 项**）。报告位于 `backend/target/surefire-reports`。
+执行 `.\mvnw.cmd -B -ntp verify "-Denforcer.skip=true"`：**187 项单元测试全部通过，0 失败、0 跳过**（其中 `edu.classroom.realtime` 相关测试 142 项 + `AuthControllerTest` 登录限流回归 1 项，共 **143 项**）。报告位于 `backend/target/surefire-reports`。
 
 | 测试类 | 数量 | 验证内容 |
 |---|---:|---|
 | EventVisibilityProjectorTest | 38 | 15 类持久化事件教师/学生权限投影、`joinCode`/`solution` 裁剪、`round_eligibility` 选项重排、历史公布前 `isCorrect=null`、私有举手与通话文字隔离 |
-| RoomWebSocketHandlerTest | 19 | `server.hello`、`subscribe`/`unsubscribe`/`ack`/`ping`/`pong`、32 批与 1MiB 背压 `sync.required(BUFFER_OVERFLOW)` + `4408`、3301 条事件并发 `ack` 不阻塞（C-01）、二进制帧与超长帧拒收、`4401`/`4403` 撤权、`LEFT` 优雅退订、100ms 统计合并、15 秒心跳超时 |
+| RoomWebSocketHandlerTest | 21 | `server.hello`、`subscribe`/`unsubscribe`/`ack`/`ping`/`pong`、32 批与 1MiB 背压 `sync.required(BUFFER_OVERFLOW)` + `4408`、3301 条事件并发 `ack` 不阻塞（C-01）、末条通知分发窗口内重连追齐至序号 5（12-14 P0）、重复通知/空可见批次/`4408` 重连游标单调（12-14 P1）、二进制帧与超长帧拒收、`4401`/`4403` 撤权、`LEFT` 优雅退订、100ms 统计合并、15 秒心跳超时 |
 | RoomEventsControllerTest | 18 | `API-41` 游标解析、非法参数 `400`、`CURSOR_AHEAD` `409`、`CURSOR_EXPIRED` `410`、空可见页推进、身份与角色鉴权 |
 | RateLimitServiceTest | 12 | 第十章全部 8 类限流场景（登录失败、加入课堂、答题、举手、连麦文字、遥测、看板、RTC 令牌桶）、Redis Lua 与有界本地降级 |
 | EventCatchupServiceTest | 8 | 游标补齐、保留窗口检查、`untilSeq` 截断、空可见页 `scannedThroughSeq` 推进与 Micrometer 计数 |
 | OutboxPublisherTest | 8 | 仅投递 6 个元数据字段、publisher confirm 与 mandatory、退避策略（1/2/5/10/30 秒）、租约栅栏、未确认不标记已发布 |
+| RoomWakeupDispatcherTest | 7 | 锁外回调防锁序反转、失败不推进上界、迟到监听者接收已有上界、分发窗口内并发注册不漏末条通知（12-14 P0）、并发失败不误推上界、重叠分发独立追踪最大上界 |
 | OutboxRepositoryTest | 5 | Outbox 领取、租约接管、状态回写、指标快照及重复运行数据隔离（C-03） |
 | RealtimeConfigurationTest | 5 | 无 RabbitMQ 环境启动/重试/快速关闭安全性、开关关闭零调度与零查询、默认调度契约、独立双线程调度池、RabbitMQ 4 兼容 durable 在线拓扑断言 |
 | PresenceRabbitListenerTest | 4 | 跨实例 `presence.changed` 上下线转发、远端重验会话与 `RoomAccess.requireTeacher`、畸形消息拒绝不重排、RabbitMQ 不可用时保留本机直投（C-02） |
@@ -40,7 +41,7 @@
 | `replayManifestSnapshotAndEventsPaginationAlignAcrossGAndC` | **A+C+G 联合验证**：`API-42`（G）固定 `headSeq` → `API-43`（G）定位未公布快照 → `API-41`（C）逐页补齐含空可见页推进；验证公布前历史窗口不泄露 `isCorrect`、`LEFT`/`KICKED` 在三接口口径一致、以及早期事件裁剪后 `API-43` 与 `API-41` 同步返回 `410 CURSOR_EXPIRED` |
 | `snapshotAndEventsCatchupReconcileWithoutGapsOrDuplicates` | **A+C 联合验证（T09）**：读取 `API-22` 快照后并发推进多类事件至结课，使用 `API-41` 翻页补齐（含超上界 `untilSeq` 截断），核对单调递增、零缺失、零重复、学生侧脱敏且最终 `scannedThroughSeq` 与实时快照 `throughSeq` 一致 |
 
-全量 `-Pintegration` 套件（A + C + G 共 **60 项**真实 MySQL 集成测试）由 GitHub Actions `build-and-test` 作业在 MySQL 8.4 容器上执行验收。
+全量 `-Pintegration` 套件（A + C + D + G 共 **64 项**真实 MySQL 集成测试）由 GitHub Actions `build-and-test` 作业在 MySQL 8.4 容器上执行验收；本次 12-14 修复后已在本地 MySQL 8.0.46（含 `V401` 迁移）上复跑 `RealtimeMySqlIT` 全部 7 项通过。
 
 ## 计划书用例与评审跟进映射
 
@@ -55,6 +56,7 @@
 | T12 衔接（G 回放 + C 事件分页） | `RealtimeMySqlIT.replayManifestSnapshotAndEventsPaginationAlignAcrossGAndC`、`tools/smoke-realtime.mjs` |
 | T13 身份与权限隔离 | `EventVisibilityProjectorTest`、`GatewayHandshakeInterceptorTest`、`RoomWebSocketEndpointTest`、`RoomWebSocketHandlerTest`、`tools/smoke-realtime.mjs` |
 | 评审 C-01 / C-02 / C-03 | `RoomWebSocketHandlerTest`（3301 条并发确认）、`PresenceRabbitListenerTest` + `RealtimeConfigurationTest`（RabbitMQ 4 durable 拓扑）+ `tools/smoke-realtime.mjs`、`RealtimeMySqlIT` 连续两轮重复运行隔离 |
+| 12-14 阻塞清单 C-P0 / C-P1 | `RoomWakeupDispatcherTest`（3 项新增并发窗口回归）+ `RoomWebSocketHandlerTest`（重连追齐至 5 及重复通知/空页/`4408` 续订游标单调回归）；保持锁外回调，无锁顺序反转 |
 
 ## 双实例实时冒烟与契约检查
 

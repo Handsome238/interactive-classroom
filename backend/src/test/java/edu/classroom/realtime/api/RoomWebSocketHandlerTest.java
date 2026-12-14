@@ -10,6 +10,7 @@ import edu.classroom.realtime.TestClock;
 import edu.classroom.realtime.application.*;
 import edu.classroom.realtime.domain.*;
 import edu.classroom.realtime.persistence.RoomEventRepository;
+import edu.classroom.realtime.persistence.RoomSequenceRepository;
 import edu.classroom.shared.event.EventType;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
@@ -20,11 +21,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -269,6 +272,119 @@ class RoomWebSocketHandlerTest {
         assertThat(last(client).path("type").asText()).isEqualTo("unsubscribed");
         assertThat(dispatcher.activeRooms()).isEmpty();
         assertThat(db.jdbc.queryForObject("SELECT state FROM membership", String.class)).isEqualTo("JOINED");
+    }
+
+    @Test
+    void reconnectingSubscriberDuringInFlightLastWakeupCatchesUpToSeqFiveAndKeepsOldConnectionHealthy() throws Exception {
+        var oldPaused = new CountDownLatch(1);
+        var releaseOld = new CountDownLatch(1);
+        var gated = new RoomWakeupDispatcher() {
+            @Override
+            public Subscription register(String roomId, Consumer<String> callback) {
+                if (!activeRooms().isEmpty()) { return super.register(roomId, callback); }
+                return super.register(roomId, seq -> {
+                    if ("5".equals(seq)) {
+                        oldPaused.countDown();
+                        try {
+                            assertThat(releaseOld.await(5, TimeUnit.SECONDS)).isTrue();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(e);
+                        }
+                    }
+                    callback.accept(seq);
+                });
+            }
+        };
+        var target = anotherHandler(gated, registry);
+        for (int seq = 1; seq <= 4; seq++) { db.addRawEvent(seq, EventType.ROOM_UPDATED, "{\"room\":{}}"); }
+        var old = connect(target, student);
+        command(target, old, "subscribe", db.roomId, Map.of("afterSeq", "0"));
+        assertThat(messages(old, "events.batch")).singleElement().satisfies(batch -> assertBatch(batch, 0, 4, "1", "2", "3", "4"));
+        gated.wakeup(db.roomId, "4");
+        command(target, old, "ack", db.roomId, Map.of("throughSeq", "4"));
+        assertThat(last(old).path("type").asText()).isEqualTo("command.ack");
+
+        var reconnecting = connect(target, student);
+        var wakeup = new FutureTask<Void>(() -> gated.wakeup(db.roomId, "5"), null);
+        doAnswer(invocation -> {
+            var page = (EventPage) invocation.callRealMethod();
+            assertThat(page.headSeq()).isEqualTo("4");
+            db.addRawEvent(5, EventType.ROOM_UPDATED, "{\"room\":{}}");
+            new Thread(wakeup, "wakeup-5").start();
+            assertThat(oldPaused.await(5, TimeUnit.SECONDS)).isTrue();
+            return page;
+        }).when(catchup).catchupForSubscription(any(), eq(student), eq(EventCatchupQuery.parse("4", null, "100")));
+        try {
+            command(target, reconnecting, "subscribe", db.roomId, Map.of("afterSeq", "4"));
+            assertThat(gated.activeRooms()).containsEntry(db.roomId, "4");
+            assertThat(messages(reconnecting, "subscribed")).singleElement()
+                    .satisfies(reply -> assertThat(reply.at("/payload/headSeq").asText()).isEqualTo("5"));
+        } finally {
+            releaseOld.countDown();
+        }
+        wakeup.get(5, TimeUnit.SECONDS);
+        executor.drain();
+        assertThat(gated.activeRooms()).containsEntry(db.roomId, "5");
+        new MissingEventReconciler(gated, new RoomSequenceRepository(db.jdbc)).reconcileOnce();
+        executor.drain();
+        assertThat(messages(reconnecting, "events.batch")).singleElement().satisfies(batch -> assertBatch(batch, 4, 5, "5"));
+        assertThat(messages(old, "events.batch")).hasSize(2);
+        assertBatch(messages(old, "events.batch").get(1), 4, 5, "5");
+        for (var client : List.of(old, reconnecting)) {
+            command(target, client, "ack", db.roomId, Map.of("throughSeq", "5"));
+            assertThat(last(client).path("type").asText()).isEqualTo("command.ack");
+            assertThat(client.closed.get()).isNull();
+        }
+    }
+
+    @Test
+    void duplicateNotificationsEmptyVisibleBatchesAndBufferOverflowReconnectPreserveMonotonicCursor() throws Exception {
+        var slow = connect(student);
+        command(slow, "subscribe", db.roomId, Map.of("afterSeq", "0"));
+        for (int seq = 1; seq <= 33; seq++) {
+            if (seq == 2) { db.addRawEvent(seq, EventType.ROUND_CREATED, "{}"); }
+            else { db.addRawEvent(seq, EventType.ROOM_UPDATED, "{\"room\":{}}"); }
+            dispatcher.wakeup(db.roomId, Integer.toString(seq)); executor.drain();
+            dispatcher.wakeup(db.roomId, Integer.toString(seq)); executor.drain();
+        }
+        var batches = messages(slow, "events.batch");
+        assertThat(batches).hasSize(32);
+        assertBatch(batches.get(0), 0, 1, "1");
+        assertBatch(batches.get(1), 1, 2);
+        for (int seq = 3; seq <= 32; seq++) {
+            assertBatch(batches.get(seq - 1), seq - 1, seq, Integer.toString(seq));
+        }
+        assertOverflow(slow);
+        assertThat(dispatcher.activeRooms()).isEmpty();
+
+        var snapshotSeq = new RoomSequenceRepository(db.jdbc).findLastSequences(Set.of(db.roomId)).get(db.roomId);
+        assertThat(snapshotSeq).isEqualTo("33");
+        var recovered = connect(student);
+        doAnswer(invocation -> {
+            var page = (EventPage) invocation.callRealMethod();
+            // 此时房间还没有监听者，只有注册后重读上界才能发现这条通知。
+            db.addRawEvent(34, EventType.ROOM_UPDATED, "{\"room\":{}}");
+            dispatcher.wakeup(db.roomId, "34");
+            return page;
+        }).when(catchup).catchupForSubscription(any(), eq(student), eq(EventCatchupQuery.parse(snapshotSeq, null, "100")));
+        command(recovered, "subscribe", db.roomId, Map.of("afterSeq", snapshotSeq));
+        var subscribed = messages(recovered, "subscribed").get(0);
+        assertThat(subscribed.at("/payload/afterSeq").asText()).isEqualTo(snapshotSeq);
+        assertThat(subscribed.at("/payload/headSeq").asText()).isEqualTo("34");
+        assertThat(messages(recovered, "events.batch")).singleElement().satisfies(batch -> assertBatch(batch, 33, 34, "34"));
+        command(recovered, "ack", db.roomId, Map.of("throughSeq", "34"));
+        assertThat(last(recovered).path("type").asText()).isEqualTo("command.ack");
+
+        dispatcher.wakeup(db.roomId, "34"); executor.drain();
+        dispatcher.wakeup(db.roomId, "33"); executor.drain();
+        db.addRawEvent(35, EventType.ROOM_UPDATED, "{\"room\":{}}");
+        dispatcher.wakeup(db.roomId, "35"); executor.drain();
+        assertThat(messages(recovered, "events.batch")).hasSize(2);
+        assertBatch(messages(recovered, "events.batch").get(1), 34, 35, "35");
+        command(recovered, "ack", db.roomId, Map.of("throughSeq", "35"));
+        assertThat(last(recovered).path("type").asText()).isEqualTo("command.ack");
+        assertThat(recovered.closed.get()).isNull();
     }
 
     @Test
@@ -527,6 +643,17 @@ class RoomWebSocketHandlerTest {
     private JsonNode last(Client client) { return client.messages.get(client.messages.size() - 1); }
     private List<JsonNode> messages(Client client, String type) {
         return client.messages.stream().filter(message -> message.path("type").asText().equals(type)).toList();
+    }
+    private void assertBatch(JsonNode batch, long from, long through, String... visibleSeqs) {
+        var payload = batch.path("payload");
+        assertThat(payload.path("fromSeq").asText()).isEqualTo(Long.toString(from));
+        assertThat(payload.path("throughSeq").asText()).isEqualTo(Long.toString(through));
+        var events = payload.path("events");
+        assertThat(events.isArray()).isTrue();
+        assertThat(events.size()).isEqualTo(visibleSeqs.length);
+        for (int i = 0; i < visibleSeqs.length; i++) {
+            assertThat(events.get(i).path("roomSeq").asText()).isEqualTo(visibleSeqs[i]);
+        }
     }
     private void assertOverflow(Client client) {
         assertThat(last(client).path("type").asText()).isEqualTo("sync.required");

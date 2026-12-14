@@ -191,9 +191,13 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         connection.membershipSinceSeq = Long.parseLong(page.headSeq());
         connection.membershipScannedSeq = connection.membershipSinceSeq;
         connection.subscription = dispatcher.register(room, seq -> enqueueBatches(connection, room, Long.parseLong(seq)));
-        send(connection, envelope("subscribed", command.msgId(), room, Map.of("afterSeq", after, "headSeq", page.headSeq())));
+        long latestSeq = events.head(UUID.fromString(room)).lastSeq();
+        long targetHead = Math.max(Math.max(Long.parseLong(page.headSeq()), latestSeq), connection.head.get());
+        connection.head.accumulateAndGet(targetHead, Math::max);
+        send(connection, envelope("subscribed", command.msgId(), room,
+                Map.of("afterSeq", after, "headSeq", Long.toString(targetHead))));
         heartbeatPresence(connection);
-        enqueueBatches(connection, room, Long.parseLong(page.headSeq()));
+        enqueueBatches(connection, room, targetHead);
     }
 
     private void acknowledge(Connection connection, WireEnvelope command) {

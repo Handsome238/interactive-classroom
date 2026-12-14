@@ -7,7 +7,7 @@ C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、
 | 模块/入口 | 实现内容 |
 |---|---|
 | `OutboxPublisher` / `OutboxRepository` | 每 50ms 领取待发或租约到期批次（每批最多 100 条、15 秒租约、租约栅栏防旧持有者覆盖），仅投递 6 个元数据字段到 `classroom.events.v1`（`room.<roomId>`），启用 publisher confirm 与 mandatory；失败按 `1, 2, 5, 10, 30` 秒退避重试 |
-| `RoomEventRabbitListener` / `MissingEventReconciler` | 消费各实例独立队列 `classroom.gateway.<instanceId>` 并手动 `ack`，触发 `RoomWakeupDispatcher`；对本实例有活跃订阅的课堂每 2 秒核对 `classroom_writer.last_seq` 补偿唤醒 |
+| `RoomEventRabbitListener` / `MissingEventReconciler` | 消费各实例独立队列 `classroom.gateway.<instanceId>` 并手动 `ack`，触发 `RoomWakeupDispatcher`（锁外回调防锁反转，同时在锁内追踪 `inFlight` 正在分发上界，确保新订阅不错过末条通知）；对本实例有活跃订阅的课堂每 2 秒核对 `classroom_writer.last_seq` 补偿唤醒 |
 | `API-41` (`GET /api/v1/rooms/{roomId}/events`) | 游标补齐、保留窗口检查（`CURSOR_AHEAD` 409、`CURSOR_EXPIRED` 410、`VALIDATION_FAILED` 400）、`LEFT` 保留回放访问权、`KICKED` 返回 403；空可见批次仍推进 `scannedThroughSeq` |
 | `EventVisibilityProjector` | 15 类持久化事件出站投影：学生隐藏 `ROUND_CREATED`、`MEMBER_KICKED` 及他人私有事件；裁剪 `joinCode` 与 `solution`；按 `round_eligibility` 重排选项；历史 `ROUND_REVEALED` 前的 `ANSWER_ACCEPTED.answer.isCorrect` 保持 `null` |
 | `/ws/v1` 网关 (`RoomWebSocketHandler`) | 基于 `SID` 会话与 `OriginFilter` 握手；发送 `server.hello`；处理 `subscribe`、`unsubscribe`、`ack`、`ping`/`pong`；拒绝二进制帧（`1008`）；15 秒无心跳断开；采用公平连接锁与逐批调度发送（单批最多 100 条且不超过 256KiB），批次间允许入站 `ack` 及时释放窗口；未确认达到 **32 批**或 **1MiB** 时下发 `sync.required(BUFFER_OVERFLOW)` 并关闭为 **`4408`** |
@@ -30,7 +30,7 @@ C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、
 
 - **本地基线校验（无 Docker、H2 + Mock 中间件）**：
   - `node tools/check-contract.mjs` 通过（47 个 HTTP 接口与交接表一致，`API-41` 已同步为 `已实现（MySQL验证）`）。
-  - `backend` 全量单元测试共 **166 项通过**（其中 C 模块专属单测 133 项 + 登录限流回归 1 项，含 3301 条并发确认补齐、RabbitMQ 4 兼容 durable 在线拓扑、15 类事件投影、限流降级、RTC 信令等；本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
+  - `backend` 全量单元测试共 **187 项通过**（其中 `edu.classroom.realtime` 相关单测 142 项 + 登录限流回归 1 项，含 3301 条并发确认补齐、分发窗口内并发注册追齐、重复通知/空可见页/`4408` 续订恢复、RabbitMQ 4 兼容 durable 在线拓扑、15 类事件投影、限流降级、RTC 信令等；本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
   - `frontend` 执行 `npm run api:check`、`npm run build` 与 `npm test`（39 项测试）全部通过。
 - **真实 MySQL 8 与双实例容器验收**：
   - `backend/src/test/java/edu/classroom/integration/RealtimeMySqlIT.java` 已扩展至 **7 项真实 MySQL 8 集成测试**，覆盖 `OutboxRepository` 双实例并发领取与租约接管、`MissingEventReconciler` 唤醒、`API-41` 全部 15 类事件 JSON 投影与 `CURSOR_EXPIRED`（410）、**A+C 快照补齐对账（T09）** 以及 **A+C+G 回放清单/快照定位/事件分页联调**，并在专用 MySQL 8.0 实例上完成连续两轮重复运行隔离验证（7/7 通过）。

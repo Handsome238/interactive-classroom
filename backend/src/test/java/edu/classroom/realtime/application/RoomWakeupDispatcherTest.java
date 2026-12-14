@@ -2,8 +2,15 @@ package edu.classroom.realtime.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import edu.classroom.realtime.persistence.RoomSequenceRepository;
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -86,5 +93,115 @@ class RoomWakeupDispatcherTest {
         dispatcher.register(ROOM, late::set);
 
         assertThat(late.get()).isEqualTo("3");
+    }
+
+    @Test
+    void aListenerRegisteredDuringInFlightWakeupCatchesUpWithoutFutureEvents() throws Exception {
+        var dispatcher = new RoomWakeupDispatcher();
+        var fifth = new PausedWakeup();
+        dispatcher.register(ROOM, seq -> {
+            if ("5".equals(seq)) { fifth.pause(); }
+        });
+        dispatcher.wakeup(ROOM, "4");
+
+        var late = new ArrayList<String>();
+        var wakeup = fifth.start(dispatcher, "5");
+        try {
+            dispatcher.register(ROOM, late::add);
+            assertThat(late).containsExactly("5");
+            assertThat(dispatcher.activeRooms()).containsEntry(ROOM, "4");
+        } finally {
+            fifth.release.countDown();
+        }
+        wakeup.get(5, TimeUnit.SECONDS);
+        assertThat(dispatcher.activeRooms()).containsEntry(ROOM, "5");
+
+        var sequences = mock(RoomSequenceRepository.class);
+        when(sequences.findLastSequences(Set.of(ROOM))).thenReturn(Map.of(ROOM, "5"));
+        new MissingEventReconciler(dispatcher, sequences).reconcileOnce();
+        assertThat(late).containsExactly("5");
+    }
+
+    @Test
+    void aFailedInFlightWakeupDoesNotAdvanceObservedSeqWhenAnotherListenerRegistersConcurrently() throws Exception {
+        var dispatcher = new RoomWakeupDispatcher();
+        var fifth = new PausedWakeup();
+        var fail = new AtomicBoolean(true);
+        dispatcher.register(ROOM, seq -> {
+            if ("5".equals(seq) && fail.getAndSet(false)) {
+                fifth.pause();
+                throw new IllegalStateException("temporary failure");
+            }
+        });
+        dispatcher.wakeup(ROOM, "4");
+
+        var late = new ArrayList<String>();
+        var wakeup = fifth.start(dispatcher, "5");
+        try {
+            dispatcher.register(ROOM, late::add);
+            assertThat(late).containsExactly("5");
+        } finally {
+            fifth.release.countDown();
+        }
+        assertThatThrownBy(() -> wakeup.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class);
+        assertThat(dispatcher.activeRooms()).containsEntry(ROOM, "4");
+        var afterFailure = new ArrayList<String>();
+        dispatcher.register(ROOM, afterFailure::add);
+        assertThat(afterFailure).containsExactly("4");
+
+        dispatcher.wakeup(ROOM, "5");
+        assertThat(afterFailure).containsExactly("4", "5");
+        assertThat(dispatcher.activeRooms()).containsEntry(ROOM, "5");
+    }
+
+    @Test
+    void overlappingInFlightWakeupsTrackMaximumUpperBoundIndependently() throws Exception {
+        var dispatcher = new RoomWakeupDispatcher();
+        var fifth = new PausedWakeup();
+        var sixth = new PausedWakeup();
+        dispatcher.register(ROOM, seq -> {
+            if ("5".equals(seq)) { fifth.pause(); }
+            if ("6".equals(seq)) { sixth.pause(); }
+        });
+        dispatcher.wakeup(ROOM, "4");
+
+        var higher = sixth.start(dispatcher, "6");
+        var lower = fifth.start(dispatcher, "5");
+        try {
+            var late = new ArrayList<String>();
+            dispatcher.register(ROOM, late::add);
+            assertThat(late).containsExactly("6");
+            assertThat(dispatcher.activeRooms()).containsEntry(ROOM, "4");
+            sixth.release.countDown();
+            higher.get(5, TimeUnit.SECONDS);
+            assertThat(dispatcher.activeRooms()).containsEntry(ROOM, "6");
+        } finally {
+            sixth.release.countDown();
+            fifth.release.countDown();
+        }
+        lower.get(5, TimeUnit.SECONDS);
+        assertThat(dispatcher.activeRooms()).containsEntry(ROOM, "6");
+    }
+
+    private static final class PausedWakeup {
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        private FutureTask<Void> start(RoomWakeupDispatcher dispatcher, String seq) throws InterruptedException {
+            var task = new FutureTask<Void>(() -> dispatcher.wakeup(ROOM, seq), null);
+            new Thread(task, "wakeup-" + seq).start();
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            return task;
+        }
+
+        private void pause() {
+            entered.countDown();
+            try {
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
     }
 }
