@@ -5,7 +5,7 @@
 ## 已建立的交接点
 
 - A 已实现 API-01～04、API-12～22：登录、共享会话、课堂与成员管理、生命周期、当前一致性快照；公共事务、联动清理与测试入口见 [A 成员交接说明](a-member-handoff.md)。
-- B 复用课堂写锁和幂等组件，先完成题目不可变版本，再接轮次、资格冻结、作答和统计。API-07～11、23～32 目前均未实现，学生答题链路待其交付后联调。
+- B 已实现 API-07～11、API-23～32：题目不可变版本、轮次状态机与截止竞争、唯一作答与幂等、统计与缓存重建，并实现 C 的统计推送 SPI 与给 G 的作答事实入口；详见 [B 成员交接说明](b-member-handoff.md)。
 - C 已完成 Outbox 发布器、RabbitMQ 扇出、2 秒补偿、WebSocket `/ws/v1`、事件投影、API-41、背压 `4408` 与限流降级，并接入 A 的 `RoomPresence` 与撤权关闭；详见 [C 成员交接说明](c-member-handoff.md)。
 - D 已实现 API-33～40 与师生共用互动面板，复用 C 的信令转发。语音连接超时后沿用原 `callId` 继续文字交流，部署及验收见 [运行与验收](testing.md)。
 - E 已完成教师端页面与接口接入。课堂、互动、回放和看板已实测，题库、答题统计和二测仍待 B 交付后联调。详见 [E 教师端交接与验收报告](e-member-handoff.md)。
@@ -25,11 +25,11 @@ A 的 HTTP 与数据库行为、C 的实时基线与 G 的诊断/回放已完成
 | API-04 | GET `/auth/me` | 读取当前身份 | A | 已实现（HTTP验证） |
 | API-05 | GET `/knowledge-points` | 列出知识点 | G | 已实现（MySQL验证） |
 | API-06 | POST `/knowledge-points` | 创建知识点 | G | 已实现（MySQL验证） |
-| API-07 | GET `/questions` | 查询题库 | B | 待实现 |
-| API-08 | POST `/questions` | 创建题目 | B | 待实现 |
-| API-09 | GET `/questions/{questionId}` | 读取题目版本 | B | 待实现 |
-| API-10 | PUT `/questions/{questionId}` | 修订题目 | B | 待实现 |
-| API-11 | POST `/questions/{questionId}/archive` | 归档题目 | B | 待实现 |
+| API-07 | GET `/questions` | 查询题库 | B | 已实现（MySQL验证） |
+| API-08 | POST `/questions` | 创建题目 | B | 已实现（MySQL验证） |
+| API-09 | GET `/questions/{questionId}` | 读取题目版本 | B | 已实现（MySQL验证） |
+| API-10 | PUT `/questions/{questionId}` | 修订题目 | B | 已实现（MySQL验证） |
+| API-11 | POST `/questions/{questionId}/archive` | 归档题目 | B | 已实现（MySQL验证） |
 | API-12 | POST `/rooms` | 创建课堂 | A | 已实现（MySQL验证） |
 | API-13 | GET `/rooms` | 列出自己的课堂 | A | 已实现（MySQL验证） |
 | API-14 | GET `/rooms/{roomId}` | 读取课堂 | A | 已实现（MySQL验证） |
@@ -41,16 +41,16 @@ A 的 HTTP 与数据库行为、C 的实时基线与 G 的诊断/回放已完成
 | API-20 | POST `/rooms/{roomId}/leave` | 主动离开课堂 | A | 已实现（MySQL验证） |
 | API-21 | POST `/rooms/{roomId}/members/{userId}/kick` | 移出学生 | A | 已实现（MySQL验证） |
 | API-22 | GET `/rooms/{roomId}/snapshot` | 读取可恢复课堂快照 | A/G | 已实现（MySQL验证） |
-| API-23 | POST `/rooms/{roomId}/rounds` | 创建答题轮次 | B | 待实现 |
-| API-24 | GET `/rooms/{roomId}/rounds` | 列出轮次 | B | 待实现 |
-| API-25 | GET `/rooms/{roomId}/rounds/{roundId}` | 读取个人轮次视图 | B | 待实现 |
-| API-26 | POST `/rooms/{roomId}/rounds/{roundId}/open` | 发布题目 | B | 待实现 |
-| API-27 | POST `/rooms/{roomId}/rounds/{roundId}/close` | 提前截止 | B | 待实现 |
-| API-28 | POST `/rooms/{roomId}/rounds/{roundId}/reveal` | 公布答案 | B | 待实现 |
-| API-29 | POST `/rooms/{roomId}/rounds/{roundId}/answers` | 提交正式答案 | B | 待实现 |
-| API-32 | GET `/rooms/{roomId}/rounds/{roundId}/answers` | 查看作答明细 | B | 待实现 |
-| API-30 | GET `/rooms/{roomId}/rounds/{roundId}/answers/me` | 查询自己的作答 | B | 待实现 |
-| API-31 | GET `/rooms/{roomId}/rounds/{roundId}/statistics` | 读取统计 | B | 待实现 |
+| API-23 | POST `/rooms/{roomId}/rounds` | 创建答题轮次 | B | 已实现（MySQL验证） |
+| API-24 | GET `/rooms/{roomId}/rounds` | 列出轮次 | B | 已实现（MySQL验证） |
+| API-25 | GET `/rooms/{roomId}/rounds/{roundId}` | 读取个人轮次视图 | B | 已实现（MySQL验证） |
+| API-26 | POST `/rooms/{roomId}/rounds/{roundId}/open` | 发布题目 | B | 已实现（MySQL验证） |
+| API-27 | POST `/rooms/{roomId}/rounds/{roundId}/close` | 提前截止 | B | 已实现（MySQL验证） |
+| API-28 | POST `/rooms/{roomId}/rounds/{roundId}/reveal` | 公布答案 | B | 已实现（MySQL验证） |
+| API-29 | POST `/rooms/{roomId}/rounds/{roundId}/answers` | 提交正式答案 | B | 已实现（MySQL验证） |
+| API-32 | GET `/rooms/{roomId}/rounds/{roundId}/answers` | 查看作答明细 | B | 已实现（MySQL验证） |
+| API-30 | GET `/rooms/{roomId}/rounds/{roundId}/answers/me` | 查询自己的作答 | B | 已实现（MySQL验证） |
+| API-31 | GET `/rooms/{roomId}/rounds/{roundId}/statistics` | 读取统计 | B | 已实现（MySQL验证） |
 | API-33 | POST `/rooms/{roomId}/hands` | 举手 | D | 已实现 |
 | API-35 | GET `/rooms/{roomId}/hands` | 读取举手队列 | D | 已实现 |
 | API-34 | DELETE `/rooms/{roomId}/hands/me` | 取消举手 | D | 已实现 |

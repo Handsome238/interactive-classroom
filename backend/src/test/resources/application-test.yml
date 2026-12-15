@@ -20,6 +20,11 @@ spring:
 app:
   interaction:
     deadline-sweep-enabled: false
+  rounds:
+    # 测试直接调用 RoundService.autoClose 取得确定性结果，不启动后台巡检。
+    auto-close-enabled: false
+    # 测试环境没有 Redis；缓存关闭后统计一律从数据库一致性视图重算。
+    statistics-cache-enabled: false
   realtime:
     outbox-enabled: false
     rabbit-listener-enabled: false

@@ -1,0 +1,25 @@
+﻿编号,阶段,任务,类型,依赖卡,外部依赖对象,依赖内容,验收证据,状态,预计人日
+B-01,P0 准备,建分支并跑通基线测试、确认迁移编号与测试夹具,自主,,—,无需他人产物,"基线测试记录 + 夹具可造""可开题""最小数据",已完成（MySQL）,0.5
+B-02,P1 题库,题库 domain/persistence（question、question_version 仓储）,自主,B-01,—,无需他人产物,仓储单元测试,已完成（MySQL）,0.5
+B-03,P1 题库,API-08 创建题目（选项/题型校验 OPTION_INVALID）,自主,B-02,—,无需他人产物,QuestionIT.create,已完成（MySQL）,0.5
+B-04,P1 题库,API-09/10 读取与修订（expectedVersion→version+1，历史版本不可变）,自主,B-02,—,无需他人产物,QuestionIT.revise / VERSION_CONFLICT,已完成（MySQL）,0.5
+B-05,P1 题库,API-07 题库分页（游标、knowledgePointId、archived 过滤）,自主,B-02,—,无需他人产物,QuestionIT.page,已完成（MySQL）,0.3
+B-06,P1 题库,API-11 归档（不删历史版本，重复归档返回当前资源）,自主,B-02,—,无需他人产物,QuestionIT.archive,已完成（MySQL）,0.2
+B-07,P2 轮次,轮次状态机 DRAFT→OPEN→CLOSED→REVEALED 与仓储,自主,B-02,—,无需他人产物,RoundIT.stateMachine,已完成（MySQL）,0.5
+B-08,P2 轮次,API-23 建轮次（题目归属/未归档；二次测验 sourceRoundId 校验）,自主,B-07,G,演示数据需知识点（可先用夹具插 knowledge_point）,RoundIT.create / RETEST_INVALID,已完成（MySQL）,0.5
+B-09,P2 轮次,选项稳定乱序（HMAC + 开题冻结 option_order）,自主,B-07,—,无需他人产物,OptionOrderTest（纯单测）,已完成（MySQL）,0.3
+B-10,P2 轮次,API-26 开题（冻结名单/题目版本/deadlineAt + ROUND_OPENED 同事务）,自主,B-08 B-09,—,无需他人产物,RoundOpenIT + 快照可读到新轮次,已完成（MySQL）,0.7
+B-11,P2 轮次,API-27/28 截止与公布（ROUND_CLOSED / ROUND_REVEALED）,自主,B-10,—,无需他人产物,RoundIT.closeReveal,已完成（MySQL）,0.4
+B-12,P2 轮次,API-24/25 列表与个人视图（学生裁剪 DRAFT 与 solution）,自主,B-10,—,无需他人产物,RoundIT.studentView,已完成（MySQL）,0.5
+B-13,P3 作答,判分规则（单选/多选全等/判断题）,自主,—,—,无需他人产物,GradingTest（纯单测）,已完成（MySQL）,0.2
+B-14,P3 作答,API-29 提交正式答案（幂等→已有答案→截止→资格 判定顺序）,自主,B-10 B-13,—,无需他人产物,RepeatSubmitIT / DeadlineRaceIT,已完成（MySQL）,1
+B-15,P3 作答,自动截止任务（双实例并发只成功一次）,自主,B-11,—,无需他人产物,AutoCloseIT,已完成（MySQL）,0.4
+B-16,P3 作答,API-30 我的作答（无记录返回 null；公布前 isCorrect=null）,自主,B-14,—,无需他人产物,AnswerIT.me,已完成（MySQL）,0.3
+B-17,P4 统计,API-31 统计 + Redis 缓存 + minSeq 覆盖与重建,自主,B-14,—,无需他人产物,StatisticsIT / StatisticsCacheTest,已完成（MySQL）,1
+B-18,P4 统计,AnswerFacts 作答事实只读查询（交付给 G 的诊断/比较用）,自主,B-14,G,G 的诊断与二次测验要消费我的作答事实,AnswerFactsTest + 给 G 的接入说明,已完成（MySQL）,0.5
+B-19,P4 统计,实现 RoundStatisticsProvider 接入 C 的 100ms 合并推送,依赖,B-17,C,C 的 SPI 与投影已交付，需按其签名实现,教师端收到 stats.updated,已完成（MySQL）,0.5
+B-20,P3 作答,"API-32 作答明细分页（acceptedAt,answerId 稳定排序）",自主,B-14,—,无需他人产物,AnswerPageIT,已完成（MySQL）,0.4
+B-21,P0 准备,迁移 V201+（索引类，写成幂等）,自主,B-01,—,无需他人产物,空库重建 Flyway 通过,已完成（MySQL）,0.3
+B-22,P5 联调,E/F 页面联调（题库编辑/发题/统计图/学生答题）,依赖,B-12 B-14 B-16,E F,教师端与学生端页面尚未完成,联调记录（脚本输出或截图）,阻塞（等 E/F 页面）,1
+B-23,P5 联调,G 诊断与二次测验联调（分子分母与配对样本可核对）,依赖,B-18,G,G 的诊断(API-44)/比较(API-45) 尚未实现,诊断分子分母与库中计数一致,阻塞（等 G 的诊断接口）,0.7
+B-24,P6 验收,更新 api-status/交接表、写交接文档与测试报告,自主,全部,—,无需他人产物,check-contract.mjs 通过 + -Pintegration verify 全绿,已完成（MySQL）,0.7

@@ -84,6 +84,16 @@ app:
     stun-urls: ${APP_RTC_STUN_URLS:}
     turn-urls: ${APP_RTC_TURN_URLS:}
     turn-secret: ${TURN_SECRET:}
+  rounds:
+    # 选项稳定乱序的密钥：两个实例必须一致，否则同一学生会在不同节点看到不同顺序。
+    option-seed: ${ROUND_OPTION_SEED:classroom-option-order-v1}
+    # 到期自动截止巡检；人工 close 与它共用同一写锁与状态判断。
+    auto-close-enabled: ${ROUND_AUTO_CLOSE_ENABLED:true}
+    auto-close-ms: ${ROUND_AUTO_CLOSE_MS:1000}
+    auto-close-batch: ${ROUND_AUTO_CLOSE_BATCH:50}
+    # 统计缓存只是加速：未命中或 Redis 不可用时从数据库一致性视图重算。
+    statistics-cache-enabled: ${STATISTICS_CACHE_ENABLED:true}
+    statistics-cache-ms: ${STATISTICS_CACHE_MS:10000}
   realtime:
     outbox-enabled: true
     rabbit-listener-enabled: true
