@@ -37,17 +37,6 @@ public class AnswerRepository {
                 this::stored, roomId.toString(), roundId.toString());
     }
 
-    /**
-     * 在已持有课堂写锁的事务里读取当前事件序号并加一。
-     * 随后的 EventAppender.append 会复用同一序号（锁内没有其他写入者），答案的 room_seq 与事件序号因此严格一致。
-     */
-    public long nextRoomSeq(UUID roomId) {
-        Long last = jdbc.queryForObject("SELECT last_seq FROM classroom_writer WHERE room_id=? FOR UPDATE",
-                Long.class, roomId.toString());
-        if (last == null) throw new IllegalStateException("classroom_writer row is missing");
-        return last + 1;
-    }
-
     public void insert(Stored answer) {
         jdbc.update("""
                 INSERT INTO answer(answer_id,room_id,round_id,user_id,selected_option_ids,is_correct,accepted_at,room_seq)
@@ -102,4 +91,5 @@ public class AnswerRepository {
         catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException("Invalid stored answer JSON", e); }
     }
 }
+
 

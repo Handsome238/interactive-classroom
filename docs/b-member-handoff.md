@@ -55,7 +55,14 @@ B 负责题库、轮次、作答与统计，交付 **API-07～11、API-23～32 �
 - **跨节点（两进程）与压测未做**：`autoClose` 的并发串行化用同一 JVM 的两个线程验证（`RoundScaleIT`），两个真实应用进程的版本与 P99 由 H 验收；200 人规模的功能正确性已由 `RoundScaleIT` 覆盖（200 条作答、序号唯一、统计 200/200）。
 - **MySQL 版本差异**：本机用 MySQL 8.4.9 验证；CI 使用固定摘要的 8.0 镜像，`FOR UPDATE OF r` 等语法两者都支持，最终以 CI 结果为准。
 
+## 与 main 合并后的接入（2026-12-15）
+
+- B 的实现已 rebase 到 `main` @ `2113323`，与 F/G/H/D/C 的交付在同一基线上。
+- 作答序号改用 A 的 `EventAppender.appendSequenced(roomId, type, seq -> payload)`：事件载荷与答案行由同一个 `seq` 生成，不再需要锁内预估。
+- 新增 `tools/smoke-answers.mjs`：用预置账号跑完整答题链路与真实二测，样例写入 `artifacts/sample-classroom.json`，可直接交给 E/F/G 复现。
+
 ## 本地验证
 
 见 [B 模块验证记录](test-reports/b-member-verification.md)。命令为 `backend/mvnw -Pintegration verify`；本机用独立 MySQL 库 `classroom_it` 代替容器，配置方式同 [运行与验收](testing.md)。
+
 

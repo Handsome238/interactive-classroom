@@ -59,16 +59,15 @@ public class AnswerService {
                     validate(selected, row);
 
                     boolean correct = Grading.correct(selected, row.correctOptionIds());
-                    long seq = answers.nextRoomSeq(roomId);
-                    var stored = new AnswerRepository.Stored(UUID.randomUUID().toString(), roomId.toString(),
-                            roundId.toString(), user.userId(), selected, correct, now, seq);
-                    answers.insert(stored);
+                    String answerId = UUID.randomUUID().toString();
                     // 事件载荷给教师真实判分结果；C 的出站投影在学生侧按公布序号把 isCorrect 置为 null。
-                    var receipt = events.append(roomId, EventType.ANSWER_ACCEPTED, Map.of("userId", user.userId(),
-                            "answer", new Answer(UUID.fromString(stored.answerId()), roundId, selected, now,
+                    // appendSequenced 把同一个课堂序号交给载荷构造函数，答案 room_seq 与事件序号因此必然一致。
+                    var receipt = events.appendSequenced(roomId, EventType.ANSWER_ACCEPTED, seq -> Map.of(
+                            "userId", user.userId(), "answer", new Answer(UUID.fromString(answerId), roundId, selected, now,
                                     Long.toString(seq), correct)));
-                    if (!receipt.roomSeq().equals(Long.toString(seq)))
-                        throw new IllegalStateException("Answer room sequence diverged from the appended event");
+                    var stored = new AnswerRepository.Stored(answerId, roomId.toString(), roundId.toString(),
+                            user.userId(), selected, correct, now, Long.parseLong(receipt.roomSeq()));
+                    answers.insert(stored);
                     // 学生侧提交成功时答案尚未公布，回执里的 isCorrect 必须是 null。
                     return AnswerRepository.view(stored, null);
                 });

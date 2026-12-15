@@ -4,7 +4,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 代码基线 | `interactive-classroom` @ `319e453` + 本轮 B 的实现（未提交） |
+| 代码基线 | `interactive-classroom` @ `2113323`（main，含 F/G/H/D/C 交付）+ B 的实现（分支 `b/question-answer`） |
 | JDK | Microsoft OpenJDK 17.0.21.1（`C:\Users\pc\.seatkeeper-tools\jdk-17.0.21.1+2`） |
 | Maven | Apache Maven 3.9.9（`C:\Users\pc\.seatkeeper-tools\apache-maven-3.9.9`） |
 | 数据库 | MySQL 8.4.9 本机独立实例，端口 3307，库 `classroom_it`（空库由 Flyway 重建） |
@@ -34,8 +34,8 @@ node ../tools/check-contract.mjs              # 47 接口与交接表一致
 | 检查 | 结果 |
 |---|---|
 | `mvn -Pintegration verify`（空库重建后一次运行） | **BUILD SUCCESS** |
-| 单元测试（surefire） | **161 项通过**（其中 B 新增 15 项） |
-| 集成测试（failsafe） | **85 项通过**（其中 B 新增 46 项） |
+| 单元测试（surefire） | **202 项通过**（其中 B 新增 15 项） |
+| 集成测试（failsafe） | **110 项通过**（其中 B 新增 46 项） |
 | Flyway 迁移（含新增 V201） | 空库上全部执行成功 |
 | `node tools/check-contract.mjs` | `PASS: 47 HTTP 接口，引用、写入约定、负责人和交接表一致` |
 
@@ -71,6 +71,21 @@ B 新增测试明细：
 | T11 诊断边界（数据面） | `StatisticsIT`、`AnswerFactsIT` | 分子分母、冻结名单与配对所需事实可核对；规则本身由 G 实现 |
 | T13 身份隔离 | `QuestionIT.validationAndAuthorizationAreEnforced`、`AnswerIT.optionAndEligibilityValidation`、`StatisticsIT.statisticsAreTeacherOnly` | 学生不能读他人题目/明细/统计；他人题目 404 |
 
+## 合并 main 后的联动验证（2026-12-15）
+
+B 的实现 rebase 到 `main` @ `2113323` 后重跑全套：单元 **202** 项、集成 **110** 项通过（含 A/C/D/F/G/H 的用例）；同时采用 A 新增的 `EventAppender.appendSequenced`，答案 `room_seq` 与事件序号由同一个序号函数产生，不再靠锁内预估。
+
+| 联动项 | 结果 |
+|---|---|
+| `tools/smoke-answers.mjs`（新增，B 冒烟） | 知识点(G) → 建题(B) → 课堂/加入(A) → 开题(B) → 5 人作答 → 统计 → 第 6 人越权拒绝 → 截止/公布 → 二测 → 诊断(G)，**全部通过** |
+| 统计口径 | submitted=5、correct=3、correctRate=0.6、participationRate=1.0，`throughSeq` 覆盖最后一条答案 |
+| 后加入学生 | 开题后加入的 student06 能看题（`eligible=false`），提交返回 403 `NOT_ELIGIBLE` |
+| 真实二次测验 | 二测轮次 6 人作答、原 5 人配对：`matchedCount=5`、60% → 80%、+20 个百分点（API-45 由 G 实现） |
+| 诊断（G，API-44） | 两轮已公布：`roundCount=2`、`responseCount=11`、`correctCount=8`、`correctRate=0.7273`、状态 `CONSOLIDATE` |
+| `tools/reconcile.mjs --no-db`（H 的对账工具） | C2、C5、C6 通过（26 条事件、扫描到上界、学生视角 10/26）；C1/C3/C4/C7 因本地未走 compose 的 mysql 容器而 SKIP |
+| C7 同口径人工核对 | 两个轮次 API 回执 11 条 = 数据库 answer 11 条，missing=0、extra=0 |
+| 样例课堂 | 见 `artifacts/sample-classroom.json`（roomId、joinCode、两轮 roundId、5+1 个学生账号与期望指标） |
+
 ## 未运行 / 未覆盖
 
 1. **跨节点（两进程）演练**：自动截止的并发串行化用同一 JVM 的两个线程验证（`RoundScaleIT`），两个真实应用进程的版本仍需 H 在 Compose 环境补一次；逻辑保证是同一课堂写锁 + 锁内状态重查。
@@ -82,6 +97,7 @@ B 新增测试明细：
 ## 结论
 
 B 负责的 15 个接口、5 类事件、统计与缓存重建在**真实 MySQL**上完成端到端验证，未发现未通过的必验用例；计划书 B 行的四项必验交付（题目版本、截止竞争、唯一答案与幂等、统计查询与缓存重建）均有对应测试。上述"未运行"项均依赖其他成员的交付或部署环境，不作为完成判定。
+
 
 
 
