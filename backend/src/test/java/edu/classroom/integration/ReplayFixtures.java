@@ -137,6 +137,68 @@ final class ReplayFixtures {
         return handId;
     }
 
+    /** 教师邀请连麦：通话置 INVITED、关联举手置 SELECTED，与 D 的邀请语义一致。 */
+    String callInvite(String roomId, String teacherId, String studentId, String handId) {
+        String callId = UUID.randomUUID().toString();
+        transactions.executeWithoutResult(status -> {
+            writer.lock(UUID.fromString(roomId));
+            Instant expiresAt = now().plusSeconds(30);
+            jdbc.update("""
+                INSERT INTO voice_call(call_id,room_id,teacher_id,student_id,hand_id,state,media_mode,version,expires_at)
+                VALUES(?,?,?,?,?,'INVITED','AUDIO',1,?)
+                """, callId, roomId, teacherId, studentId, handId, Timestamp.from(expiresAt));
+            if (handId != null) jdbc.update("UPDATE hand_raise SET state='SELECTED' WHERE hand_id=?", handId);
+            events.append(UUID.fromString(roomId), EventType.CALL_CHANGED, Map.of("call", callPayload(callId)));
+        });
+        return callId;
+    }
+
+    /** 学生接受邀请：通话进入 CONNECTING。 */
+    void callAccept(String roomId, String callId) {
+        transactions.executeWithoutResult(status -> {
+            writer.lock(UUID.fromString(roomId));
+            int version = jdbc.queryForObject("SELECT version FROM voice_call WHERE call_id=?", Integer.class, callId) + 1;
+            Instant expiresAt = now().plusSeconds(20);
+            jdbc.update("UPDATE voice_call SET state='CONNECTING',media_mode='AUDIO',version=?,expires_at=? WHERE call_id=?",
+                version, Timestamp.from(expiresAt), callId);
+            events.append(UUID.fromString(roomId), EventType.CALL_CHANGED, Map.of("call", callPayload(callId)));
+        });
+    }
+
+    /** 发送连麦文字；room_seq 与 CALL_TEXT 事件序号一致。 */
+    void callText(String roomId, String callId, String senderId, String text) {
+        transactions.executeWithoutResult(status -> {
+            writer.lock(UUID.fromString(roomId));
+            long seq = jdbc.queryForObject("SELECT last_seq FROM classroom_writer WHERE room_id=?", Long.class, roomId) + 1;
+            String messageId = UUID.randomUUID().toString();
+            Instant sentAt = now();
+            jdbc.update("INSERT INTO call_message(message_id,call_id,sender_id,text,sent_at,room_seq) VALUES(?,?,?,?,?,?)",
+                messageId, callId, senderId, text, Timestamp.from(sentAt), seq);
+            var receipt = events.append(UUID.fromString(roomId), EventType.CALL_TEXT, Map.of("message", Map.of(
+                "messageId", messageId, "callId", callId, "senderId", senderId, "text", text,
+                "sentAt", sentAt.toString(), "roomSeq", Long.toString(seq))));
+            if (!receipt.roomSeq().equals(Long.toString(seq))) throw new IllegalStateException("Message event sequence mismatch");
+        });
+    }
+
+    private Map<String, Object> callPayload(String callId) {
+        return jdbc.queryForObject("SELECT * FROM voice_call WHERE call_id=?", (row, index) -> {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("callId", row.getString("call_id"));
+            payload.put("roomId", row.getString("room_id"));
+            payload.put("teacherId", row.getString("teacher_id"));
+            payload.put("studentId", row.getString("student_id"));
+            payload.put("state", row.getString("state"));
+            payload.put("mediaMode", row.getString("media_mode"));
+            payload.put("version", row.getInt("version"));
+            payload.put("expiresAt", row.getTimestamp("expires_at").toInstant().toString());
+            payload.put("teacherConnected", row.getBoolean("teacher_connected"));
+            payload.put("studentConnected", row.getBoolean("student_connected"));
+            payload.put("handId", row.getString("hand_id"));
+            return payload;
+        }, callId);
+    }
+
     private int nextVersion(String roundId) {
         return jdbc.queryForObject("SELECT version FROM question_round WHERE round_id=?", Integer.class, roundId) + 1;
     }

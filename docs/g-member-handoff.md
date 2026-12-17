@@ -142,7 +142,8 @@ app:
 ## 本地验证
 
 - 单元测试：`DiagnosisRulesTest`（11 项，含默认阈值与配置阈值）、`DiagnosisPropertiesTest`（3 项）、`RetestCalculatorTest`（6 项）、`RoomStateApplierTest`（6 项）。
-- 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT` 共 19 项；另加 `DiagnosisConfigurationIT`，用 `app.diagnosis.*` 覆盖验证配置真正驱动诊断。
+- 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT` 共 19 项；另加 `DiagnosisConfigurationIT`（用 `app.diagnosis.*` 覆盖验证配置真正驱动诊断）与 `ReplaySampleIT`（固定课堂的序号对照与可手算二测数据）。
+- 回放样例的序号表、每个检查点的预期与二测手算过程见 [回放样例](test-reports/g-replay-sample.md)。
 - 前端：2026-12-17 在最新 main 上新增回放播放控制相关测试，`npm test`（17 个文件、82 项）、`npm run typecheck` 与 `npm run build` 全部通过；G 未改动 OpenAPI。
 - 命令、环境与逐条结果见 [G 模块验证记录](test-reports/g-member-verification.md)。
 
