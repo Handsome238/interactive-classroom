@@ -3,7 +3,6 @@ import { ApiFailure } from '../../../shared/api/client'
 import type { Member, Room, Snapshot } from '../api/requests'
 
 const api = vi.hoisted(() => ({
-  getRoom: vi.fn(),
   readSnapshot: vi.fn(),
   startRoom: vi.fn(),
   endRoom: vi.fn(),
@@ -61,8 +60,7 @@ beforeEach(() => {
 })
 
 it('首屏同时安装课堂与快照序号', async () => {
-  api.getRoom.mockResolvedValue(room({ version: 2 }))
-  api.readSnapshot.mockResolvedValue(snapshot({ throughSeq: '7' }))
+  api.readSnapshot.mockResolvedValue(snapshot({ throughSeq: '7', room: room({ version: 2 }) }))
   const store = createRoomConsoleStore('room-1')
   await store.load()
   expect(store.room.value?.version).toBe(2)
@@ -71,8 +69,9 @@ it('首屏同时安装课堂与快照序号', async () => {
 })
 
 it('开始课堂携带当前 expectedVersion 并更新状态', async () => {
-  api.getRoom.mockResolvedValue(room())
-  api.readSnapshot.mockResolvedValue(snapshot())
+  api.readSnapshot.mockResolvedValueOnce(snapshot()).mockResolvedValueOnce(snapshot({
+    throughSeq:'12', room:room({state:'RUNNING',version:2})
+  }))
   api.startRoom.mockResolvedValue(room({ state: 'RUNNING', version: 2 }))
   const store = createRoomConsoleStore('room-1')
   await store.load()
@@ -80,26 +79,25 @@ it('开始课堂携带当前 expectedVersion 并更新状态', async () => {
   expect(await store.start()).toBe('ok')
   expect(api.startRoom).toHaveBeenCalledWith('room-1', 1, expect.any(String))
   expect(store.room.value?.state).toBe('RUNNING')
+  expect(store.throughSeq.value).toBe('12')
   expect(store.busy.value).toBe('')
 })
 
 it('版本冲突时重读课堂并提示教师重新确认，不自动重试', async () => {
-  api.getRoom.mockResolvedValueOnce(room()).mockResolvedValueOnce(room({ state: 'RUNNING', version: 2 }))
-  api.readSnapshot.mockResolvedValue(snapshot())
+  api.readSnapshot.mockResolvedValueOnce(snapshot()).mockResolvedValueOnce(snapshot({room: room({state:'RUNNING', version:2}), throughSeq:'8'}))
   api.startRoom.mockRejectedValue(new ApiFailure(409, 'VERSION_CONFLICT', '版本落后'))
   const store = createRoomConsoleStore('room-1')
   await store.load()
 
   expect(await store.start()).toBe('stale')
   expect(api.startRoom).toHaveBeenCalledTimes(1)
-  expect(api.getRoom).toHaveBeenCalledTimes(2)
+  expect(api.readSnapshot).toHaveBeenCalledTimes(2)
   expect(store.stale.value).toMatchObject({ label: '开始课堂', version: 2, state: '进行中' })
   expect(store.room.value?.state).toBe('RUNNING')
 })
 
 it('结束课堂成功后状态更新为 ENDED', async () => {
-  api.getRoom.mockResolvedValue(room({ state: 'RUNNING', version: 3 }))
-  api.readSnapshot.mockResolvedValue(snapshot())
+  api.readSnapshot.mockResolvedValue(snapshot({room: room({state:'RUNNING', version:3})}))
   api.endRoom.mockResolvedValue(room({ state: 'ENDED', version: 4, endedAt: '2026-12-05T08:10:00.000Z' }))
   const store = createRoomConsoleStore('room-1')
   await store.load()
@@ -110,7 +108,6 @@ it('结束课堂成功后状态更新为 ENDED', async () => {
 })
 
 it('修改课堂信息携带标题与容量，容量被拒时给出明确提示', async () => {
-  api.getRoom.mockResolvedValue(room())
   api.readSnapshot.mockResolvedValue(snapshot())
   api.updateRoom.mockRejectedValue(new ApiFailure(409, 'ROOM_STATE_INVALID', '状态不允许'))
   const store = createRoomConsoleStore('room-1')
@@ -159,10 +156,30 @@ it('移出原因不能为空，未填原因时不发请求', async () => {
 })
 
 it('会话失效时标记重新登录', async () => {
-  api.getRoom.mockRejectedValue(new ApiFailure(401, 'AUTH_REQUIRED', '会话已失效'))
-  api.readSnapshot.mockResolvedValue(snapshot())
+  api.readSnapshot.mockRejectedValue(new ApiFailure(401, 'AUTH_REQUIRED', '会话已失效'))
   const store = createRoomConsoleStore('room-1')
   await store.load()
   expect(store.sessionExpired.value).toBe(true)
   expect(store.error.value).toContain('重新登录')
+})
+
+it('翻页前已有全班点名名单，翻页不改变总人数', async () => {
+  const all = Array.from({length:25}, (_, i) => member(String(i + 1)))
+  api.listMembers.mockResolvedValueOnce({items:all.slice(0,20), nextCursor:'more'})
+    .mockResolvedValueOnce({items:all.slice(20), nextCursor:null})
+  const store = createRoomConsoleStore('room-1')
+  await store.loadMembers()
+  expect(store.visibleMembers.value).toHaveLength(20)
+  expect(store.members.value[24]?.user.userId).toBe('25')
+  expect(store.joinedCount.value).toBe(25)
+  store.loadMoreMembers()
+  expect(store.visibleMembers.value).toHaveLength(25)
+  expect(store.joinedCount.value).toBe(25)
+})
+
+it('旧快照不能让已结束的课堂重新开放', () => {
+  const store = createRoomConsoleStore('room-1')
+  store.installSnapshot(snapshot({room:room({state:'ENDED',version:4}),throughSeq:'9007199254740993'}))
+  store.installSnapshot(snapshot({room:room({state:'RUNNING',version:3}),throughSeq:'9007199254740992'}))
+  expect(store.room.value?.state).toBe('ENDED')
 })

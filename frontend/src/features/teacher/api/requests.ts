@@ -97,8 +97,8 @@ export function kickMember(roomId: string, userId: string, reason: string, key: 
 }
 
 /** 一致性快照：教师首屏与断线恢复都从这里安装 throughSeq，再订阅事件。 */
-export function readSnapshot(roomId: string): Promise<Snapshot> {
-  return request<Snapshot>(`${ROOM(roomId)}/snapshot`)
+export function readSnapshot(roomId: string, signal?: AbortSignal): Promise<Snapshot> {
+  return request<Snapshot>(`${ROOM(roomId)}/snapshot`, { signal })
 }
 
 /* 知识点与题库：知识点由 G 提供，题目由 B 提供。 */

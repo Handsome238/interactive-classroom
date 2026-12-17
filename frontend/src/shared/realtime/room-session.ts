@@ -38,6 +38,7 @@ function each<T>(listeners: Set<(value: T) => void>, value: T): void {
 export function createRoomSession(
   roomId: string,
   loadSnapshot: (signal: AbortSignal) => Promise<Snapshot>,
+  notice?: (type: 'stats.updated' | 'presence.changed', payload: Record<string, unknown>) => void,
 ): RoomSession {
   const state = ref<ConnectionState>('connecting')
   const instanceId = ref('')
@@ -49,6 +50,7 @@ export function createRoomSession(
 
   const connection = connectRoom(roomId, {
     loadSnapshot,
+    notice,
     snapshot: value => {
       snapshot.value = value
       each(snapshotListeners, value)

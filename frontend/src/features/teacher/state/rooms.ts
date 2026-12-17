@@ -87,6 +87,3 @@ export function createRoomsStore() {
 }
 
 export type RoomsStore = ReturnType<typeof createRoomsStore>
-
-/** 教师工作区共用一个实例，列表在页面切换后仍然保留。 */
-export const roomsStore = createRoomsStore()

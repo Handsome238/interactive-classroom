@@ -114,3 +114,19 @@ describe('room session', () => {
     expect(closed).toHaveBeenCalledWith(4401)
   })
 })
+
+it('订阅后分发在线与统计通知，两者不推进事件游标', async () => {
+  const notice = vi.fn()
+  const session = createRoomSession('room',vi.fn().mockResolvedValue({throughSeq:'5'}),notice)
+  await vi.advanceTimersByTimeAsync(0)
+  const socket = TestSocket.instances[0]
+  socket.frame('presence.changed')
+  expect(notice).not.toHaveBeenCalled()
+  socket.frame('subscribed')
+  socket.frame('stats.updated',{throughSeq:'9'})
+  socket.frame('presence.changed',{online:true})
+  expect(notice.mock.calls).toEqual([['stats.updated',{throughSeq:'9'}],['presence.changed',{online:true}]])
+  socket.frame('events.batch',{fromSeq:'5',throughSeq:'6',headSeq:'6',events:[]})
+  expect(socket.outbound.at(-1)?.payload).toEqual({throughSeq:'6'})
+  session.disconnect()
+})

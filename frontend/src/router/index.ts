@@ -13,6 +13,7 @@ export const router = createRouter({ history: createWebHistory(), routes: [
   { path: '/teacher/rooms/:roomId', component: RoomConsolePage, meta: { role: 'TEACHER' } },
   { path: '/student', component: StudentHome, meta: { role: 'STUDENT' } },
   { path: '/student/rooms/:roomId', name: 'student-room', component: StudentRoomPage, meta: { role: 'STUDENT' } },
+  { path: '/teacher/rooms/:roomId/replay', name: 'teacher-replay', component: ReplayPage, meta: { role: 'TEACHER' } },
   { path: '/student/rooms/:roomId/replay', name: 'student-replay', component: ReplayPage, meta: { role: 'STUDENT' } },
   { path: '/:pathMatch(.*)*', redirect: '/login' },
 ] })

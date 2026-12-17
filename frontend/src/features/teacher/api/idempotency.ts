@@ -1,3 +1,4 @@
+import { currentUser } from '../../../shared/session'
 import { newOperationKey } from '../../../shared/api/client'
 
 /**
@@ -93,6 +94,7 @@ export function canonicalize(value: unknown): string {
  * 遇到 401/403 或教师修改了表单内容时必须调用新的 beginOperation。
  */
 export function beginOperation(scope: string, body: unknown): OperationKey {
+  scope = (currentUser.value?.userId ?? 'anonymous') + ':' + scope
   const fingerprint = canonicalize(body)
   const stored = parseStored(readRaw(scope))
   if (stored && stored.fingerprint === fingerprint) return { scope, key: stored.key, fingerprint }

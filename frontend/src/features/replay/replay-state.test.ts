@@ -101,3 +101,13 @@ describe('replay state', () => {
     expect(state.activeCall).toBeNull()
   })
 })
+
+it('教师从历史快照继续回放时累计作答数，下一轮重新计数', () => {
+  const start = replayFromSnapshot({
+    room:{ownerId:'teacher'}, activeRound:round('r1'), statistics:{submittedCount:1}
+  } as never)
+  const next = applyReplayEvents(start, [event('ANSWER_ACCEPTED',{userId:'student',answer},'9')], 'teacher')
+  expect(next.submittedCount).toBe(2)
+  expect(next.myAnswer).toBeNull()
+  expect(applyReplayEvents(next,[event('ROUND_OPENED',{round:round('r2')},'10')],'teacher').submittedCount).toBe(0)
+})

@@ -5,7 +5,6 @@ import { beginOperation, completeOperation } from '../api/idempotency'
 import { runVersionedWrite } from '../api/versioning'
 import {
   endRoom,
-  getRoom,
   kickMember,
   listMembers,
   readSnapshot,
@@ -31,7 +30,6 @@ export function createRoomConsoleStore(roomId: string) {
   const room = shallowRef<Room | null>(null)
   const snapshot = shallowRef<Snapshot | null>(null)
   const members = shallowRef<Member[]>([])
-  const membersCursor = ref<string | null>(null)
   const loading = ref(false)
   const membersLoading = ref(false)
   const busy = ref<ConsoleBusy>('')
@@ -44,39 +42,29 @@ export function createRoomConsoleStore(roomId: string) {
   const throughSeq = computed(() => snapshot.value?.throughSeq ?? '0')
   const joinedCount = computed(() => members.value.filter(item => item.membershipState === 'JOINED').length)
   const onlineCount = computed(() => members.value.filter(item => item.membershipState === 'JOINED' && item.online).length)
-  const hasMoreMembers = computed(() => membersCursor.value !== null)
+  const hasMoreMembers = computed(() => members.value.length > visibleCount.value)
   const canRename = computed(() => room.value?.state === 'CREATED')
   const canStart = computed(() => room.value?.state === 'CREATED')
   const canEnd = computed(() => room.value?.state === 'RUNNING')
 
-  function install(next: Room): void {
-    room.value = next
-    if (snapshot.value) snapshot.value = { ...snapshot.value, room: next }
+  function installSnapshot(next: Snapshot) {
+    if (next.room.roomId !== roomId || BigInt(next.throughSeq) < BigInt(throughSeq.value)
+      || next.room.version < (room.value?.version ?? 0)) return
+    room.value = next.room
+    snapshot.value = next
+    error.value = ''
   }
 
   async function load(): Promise<void> {
-    if (loading.value) return
     loading.value = true
     error.value = ''
     try {
-      const [roomValue, snapshotValue] = await Promise.all([getRoom(roomId), readSnapshot(roomId)])
-      room.value = roomValue
-      snapshot.value = snapshotValue
+      installSnapshot(await readSnapshot(roomId))
     } catch (failure) {
       error.value = teacherFailureText(failure)
       if (isSessionFailure(failure)) sessionExpired.value = true
     } finally {
       loading.value = false
-    }
-  }
-
-  /** 版本冲突后的重读入口；失败只记录提示，不覆盖页面已有数据。 */
-  async function reloadRoom(): Promise<void> {
-    try {
-      install(await getRoom(roomId))
-    } catch (failure) {
-      error.value = teacherFailureText(failure)
-      if (isSessionFailure(failure)) sessionExpired.value = true
     }
   }
 
@@ -93,10 +81,14 @@ export function createRoomConsoleStore(roomId: string) {
     stale.value = null
     const operation = beginOperation(`${action}:${roomId}`, { expectedVersion: current.version, ...fingerprint })
     try {
-      const outcome = await runVersionedWrite(() => request(current.version, operation.key), reloadRoom)
+      const outcome = await runVersionedWrite(() => request(current.version, operation.key), load)
       if (outcome.status === 'ok') {
         completeOperation(operation)
-        install(outcome.value)
+        if (outcome.value.version > (room.value?.version ?? 0)) {
+          room.value = outcome.value
+          snapshot.value = null
+        }
+        await load()
         return 'ok'
       }
       completeOperation(operation)
@@ -131,39 +123,36 @@ export function createRoomConsoleStore(roomId: string) {
     )
   }
 
+  // 原子替换整份名单，点名与计数不能依赖当前显示页。
+  let pending = false
   async function loadMembers(): Promise<void> {
-    if (membersLoading.value) return
+    if (membersLoading.value) { pending = true; return }
     membersLoading.value = true
     membersError.value = ''
     try {
-      const page = await listMembers(roomId, { limit: PAGE_SIZE })
-      members.value = page.items
-      membersCursor.value = page.nextCursor
+      const all = new Map<string, Member>()
+      const seen = new Set<string>()
+      let cursor: string | undefined
+      do {
+        const page = await listMembers(roomId, { cursor, limit: 100 })
+        for (const item of page.items) all.set(item.user.userId, item)
+        cursor = page.nextCursor ?? undefined
+        if (cursor && seen.has(cursor)) throw new Error('重复的成员游标')
+        if (cursor) seen.add(cursor)
+      } while (cursor)
+      members.value = [...all.values()]
     } catch (failure) {
       membersError.value = teacherFailureText(failure)
       if (isSessionFailure(failure)) sessionExpired.value = true
     } finally {
       membersLoading.value = false
+      if (pending) { pending = false; void loadMembers() }
     }
   }
 
-  async function loadMoreMembers(): Promise<void> {
-    const cursor = membersCursor.value
-    if (!cursor || membersLoading.value) return
-    membersLoading.value = true
-    membersError.value = ''
-    try {
-      const page = await listMembers(roomId, { cursor, limit: PAGE_SIZE })
-      const known = new Set(members.value.map(item => item.user.userId))
-      members.value = [...members.value, ...page.items.filter(item => !known.has(item.user.userId))]
-      membersCursor.value = page.nextCursor
-    } catch (failure) {
-      membersError.value = teacherFailureText(failure)
-      if (isSessionFailure(failure)) sessionExpired.value = true
-    } finally {
-      membersLoading.value = false
-    }
-  }
+  const visibleCount = ref(PAGE_SIZE)
+  const visibleMembers = computed(() => members.value.slice(0, visibleCount.value))
+  function loadMoreMembers() { visibleCount.value += PAGE_SIZE }
 
   /** 移出学生：状态与事件由服务端提交，这里只做当前列表的本地更新。 */
   async function kick(userId: string, reason: string): Promise<boolean> {
@@ -216,6 +205,8 @@ export function createRoomConsoleStore(roomId: string) {
     canStart,
     canEnd,
     load,
+    installSnapshot,
+    visibleMembers,
     loadMembers,
     loadMoreMembers,
     start,

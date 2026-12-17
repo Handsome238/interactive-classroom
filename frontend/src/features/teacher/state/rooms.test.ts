@@ -74,3 +74,16 @@ it('建课失败后保留同一幂等键，重试不会重复建课', async () =
   expect(keys[0]).toBe(keys[1])
   expect(store.error.value).toContain('存储服务暂时不可用')
 })
+
+it('新教师工作台不接收上一位教师的延迟响应', async () => {
+  let finish!: (value: unknown) => void
+  api.listMyRooms.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({items:[room('new')], nextCursor:null})
+  const previous = createRoomsStore()
+  const late = previous.load()
+  const current = createRoomsStore()
+  await current.load()
+  finish({items:[room('old')], nextCursor:null})
+  await late
+  expect(current.rooms.value.map(r => r.roomId)).toEqual(['new'])
+})

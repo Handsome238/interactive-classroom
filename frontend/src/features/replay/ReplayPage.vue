@@ -39,6 +39,7 @@ onMounted(() => {
 
 <template>
   <WorkspaceShell :title="state.room?.title ? `${state.room.title} · 回放` : '课堂回放'">
+    <RouterLink v-if="currentUser?.role === 'TEACHER'" :to="'/teacher/rooms/' + roomId">返回课堂控制台</RouterLink>
     <p v-if="view.error" class="error" role="alert">{{ view.error }}</p>
 
     <section v-if="empty" class="empty">
@@ -48,6 +49,9 @@ onMounted(() => {
     <template v-else-if="manifest">
       <ReplayControls :view="view" :player="player" />
 
+      <p v-if="currentUser?.role === 'TEACHER' && state.activeRound && state.submittedCount != null">
+        此刻已作答 {{ state.submittedCount }} / {{ state.activeRound.eligibleCount }} 人
+      </p>
       <RoundCard
         v-if="state.activeRound"
         :round="state.activeRound"

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import WorkspaceShell from '../../shared/components/WorkspaceShell.vue'
 import { currentUser } from '../../shared/session'
 import InteractionPanel from '../interaction/InteractionPanel.vue'
+import TeachingPanel from './components/TeachingPanel.vue'
+import { useLiveRoom } from './state/live'
 import MemberList from './components/MemberList.vue'
 import RoomSettingsForm from './components/RoomSettingsForm.vue'
-import { ROOM_STATE_LABEL, ROUND_STATE_LABEL, formatDateTime } from './state/labels'
+import { ROOM_STATE_LABEL, formatDateTime } from './state/labels'
 import { createRoomConsoleStore } from './state/room-console'
 
 const route = useRoute()
@@ -40,7 +42,7 @@ const copyState = ref<'idle' | 'copied' | 'failed'>('idle')
 let copyTimer: number | undefined
 
 const title = computed(() => room.value?.title ?? '课堂控制台')
-const activeRound = computed(() => snapshot.value?.activeRound ?? null)
+const {session,pushed,answerSeq,revision,painted,membersChanged,telemetryError} = useLiveRoom(roomId,store,interactionClosed)
 const presenceSampleAt = computed(() => members.value[0]?.presenceObservedAt ?? null)
 const joinedStudents = computed(() => members.value.filter(member => member.membershipState === 'JOINED').map(member => member.user))
 
@@ -52,11 +54,8 @@ onBeforeUnmount(() => {
   if (copyTimer) window.clearTimeout(copyTimer)
 })
 
-onMounted(() => {
-  void refresh()
-})
-
 async function refresh() {
+  revision.value++
   await store.load()
   if (room.value) await store.loadMembers()
 }
@@ -177,6 +176,9 @@ async function copyJoinCode() {
         <p v-else class="muted">课堂已结束，保留查询、回放、诊断和对已截止题目的公布。</p>
       </section>
 
+      <TeachingPanel :room="room" :snapshot="snapshot" :signal-stats="pushed" :answer-seq="answerSeq"
+        :revision="revision" @refresh="store.load()" @painted="painted" />
+      <p v-if="telemetryError" class="muted">{{ telemetryError }}</p>
       <section class="panel">
         <div class="panel-head">
           <h2>成员</h2>
@@ -185,7 +187,7 @@ async function copyJoinCode() {
           </span>
         </div>
         <MemberList
-          :members="members"
+          :members="store.visibleMembers.value"
           :loading="membersLoading"
           :has-more="hasMoreMembers"
           :kicking-user-id="kickingUserId"
@@ -200,36 +202,12 @@ async function copyJoinCode() {
         :room-id="roomId"
         :user-id="currentUser.userId"
         :students="joinedStudents"
+        :session="session"
         :relay-only="route.query.rtcRelayOnly === '1'"
         role="TEACHER"
-        @members-changed="store.loadMembers()"
-        @closed="interactionClosed"
+        @members-changed="membersChanged"
       />
 
-      <section class="panel">
-        <h2>当前轮次</h2>
-        <template v-if="activeRound">
-          <p class="round-head">
-            <span class="badge" :data-state="activeRound.state">{{ ROUND_STATE_LABEL[activeRound.state] }}</span>
-            <span>{{ activeRound.stem }}</span>
-          </p>
-          <dl class="facts">
-            <div><dt>开题时间</dt><dd>{{ formatDateTime(activeRound.openedAt) }}</dd></div>
-            <div><dt>截止时间</dt><dd>{{ formatDateTime(activeRound.deadlineAt) }}</dd></div>
-            <div><dt>冻结人数</dt><dd>{{ activeRound.eligibleCount }}</dd></div>
-          </dl>
-        </template>
-        <p v-else class="muted">还没有已发布的题目。</p>
-      </section>
-
-      <section class="panel">
-        <h2>后续接入</h2>
-        <ul class="todo">
-          <li>发布、截止、公布与实时统计（B 的 API-23～32）</li>
-          <li>知识点诊断与二次测验（G 的 API-44/45）</li>
-          <li>演示看板（H 的 API-46）与课堂回放（G 的 API-42/43）</li>
-        </ul>
-      </section>
     </template>
   </WorkspaceShell>
 </template>

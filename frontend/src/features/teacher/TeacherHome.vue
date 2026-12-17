@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import WorkspaceShell from '../../shared/components/WorkspaceShell.vue'
 import CreateRoomForm from './components/CreateRoomForm.vue'
 import type { RoomWrite } from './api/requests'
 import { ROOM_STATE_LABEL, formatDateTime } from './state/labels'
-import { roomsStore } from './state/rooms'
+import { createRoomsStore } from './state/rooms'
+
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 
 const router = useRouter()
-const { rooms, loading, loaded, error, hasMore, runningCount, load, loadMore, create } = roomsStore
+const { rooms, loading, loaded, error, hasMore, runningCount, load, loadMore, create } = createRoomsStore()
 
 const creating = ref(false)
 const createBusy = ref(false)
@@ -22,6 +25,7 @@ async function submit(input: RoomWrite) {
   createBusy.value = true
   createError.value = ''
   const room = await create(input)
+  if (disposed) return
   createBusy.value = false
   if (!room) {
     createError.value = error.value

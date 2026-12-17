@@ -12,6 +12,7 @@ export type IncomingSignal = RtcSignal & { msgId: string; senderId: string }
 type RoomConnectionCallbacks = {
   loadSnapshot: (signal: AbortSignal) => Promise<Snapshot>
   snapshot: (snapshot: Snapshot) => void
+  notice?: (type: 'stats.updated' | 'presence.changed', payload: Record<string, unknown>) => void
   events: (events: RoomEvent[]) => void
   signal: (signal: IncomingSignal) => void
   state: (state: ConnectionState, instanceId?: string) => void
@@ -136,6 +137,10 @@ export function connectRoom(roomId: string, callbacks: RoomConnectionCallbacks) 
             subscribed = true
             delay = 500
             callbacks.state('online', instanceId)
+            break
+          case 'stats.updated':
+          case 'presence.changed':
+            if (frame.roomId === roomId && subscribed) callbacks.notice?.(frame.type, p)
             break
           case 'events.batch':
             if (frame.roomId !== roomId) return
