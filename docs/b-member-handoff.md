@@ -1,68 +1,103 @@
-# B 成员交接说明
+# B 题库、轮次与作答交接与验收报告
 
-B 负责题库、轮次、作答与统计，交付 **API-07～11、API-23～32 共 15 项 HTTP 接口**、**5 类持久化事件**（`ROUND_CREATED`、`ROUND_OPENED`、`ROUND_CLOSED`、`ROUND_REVEALED`、`ANSWER_ACCEPTED`）、**1 条迁移**（V201）和 **1 个给 G 的只读事实入口**。接口路径、请求字段和响应模型沿用 `docs/spec/openapi.json`，未改动契约。
+**2026-12-17 · main 基线 fa3fb6d + 分支 b/question-answer · B 交接版**
 
-## 已完成的功能
+**结论：B 负责的 15 个接口、5 类事件、迁移与统计缓存已完成，真实 MySQL 集成验证通过（208 项单元、113 项集成，其中 B 新增 15 + 46）。E 报告里"题库/轮次接口 404"在 B 分支上已解除。联调样例 1 和 2 已用真实课堂跑通：5 人全答 3 人答对（参与率 100%、正确率 60%），第 6 人开题后加入只能看题不能作答；二次测验配对 5 人，60% → 80%，提高 20 个百分点，诊断 11 份样本、8 份正确。剩余工作只有 E/F 的浏览器级联调，以及 H 的 Compose 对账（C1/C3/C4/C7）与压测。**
 
-| 接口 | 行为 |
-|---|---|
-| API-07～11 | 题库分页（按知识点/归档过滤、稳定游标）、创建题目、按版本读取、修订生成 `version+1`、归档；题目内容存 `question_version` 不可变，历史轮次继续引用原版本 |
-| API-23～25 | 建轮次（题目归属/未归档/二次测验三项校验）、轮次分页、个人轮次视图（学生看不到 DRAFT，未公布前 `solution=null`，选项按个人冻结顺序） |
-| API-26 | 发布题目：同一事务冻结 JOINED 名单、题目版本、`deadlineAt` 与每名学生的选项顺序，并追加 `ROUND_OPENED` |
-| API-27/28 | 提前截止与公布；结课之后仍允许公布已截止题目 |
-| API-29 | 提交正式答案：先查已有答案、再判截止与资格，事务提交后才返回 201；答案 `room_seq` 与 `ANSWER_ACCEPTED` 的 `roomSeq` 严格一致 |
-| API-30 | 本人作答：无记录返回 `answer:null`（200，不返回 404）；公布前 `isCorrect=null` |
-| API-31 | 教师统计：唯一答案计数、正确率/参与率、选项次数；`minSeq` 覆盖判定，缓存不足回库重算 |
-| API-32 | 教师作答明细：按 `acceptedAt, answerId` 稳定分页 |
+依据为 [项目计划书](spec/project-plan.docx)、[接口报告](spec/interface-spec.docx)、[OpenAPI](spec/openapi.json)、[接口交付清单](module-handoffs.md) 和 [团队验收清单](reviews/2026-12-14-team-priorities.md)。本报告只更新 B 的实现与验证，不修改其他成员的结论。
 
-| 模块/入口 | 实现内容 |
-|---|---|
-| `question/QuestionRules` | 题型与选项集合校验：`optionId` 唯一、正确集合属于选项、判断题固定 `true`/`false`、单选与判断恰好一项；失败统一 `OPTION_INVALID` |
-| `answer/OptionOrder` | HMAC-SHA256(seed, userId\|roundId\|optionId) 排序；开题时冻结进 `round_eligibility.option_order`，读取只认冻结值 |
-| `answer/RoundService.autoClose` | 到期自动截止：逐课堂取写锁后重查再转 CLOSED，与人工 `close` 共用状态判断，两个实例并发只有一次转换 |
-| `answer/StatisticsService` | 统计口径与 `freshness`（LIVE/CACHED）；分母为 0 返回 `null`，不返回 0 |
-| `answer/RedisStatisticsStore` | `classroom:stats:<roundId>` 全量快照 + TTL；Redis 故障时读写都退化为"未命中"，不影响作答 |
-| `answer/RoundStatisticsProviderAdapter` | 实现 C 的 `RoundStatisticsProvider`，教师端因此自动收到 100ms 合并窗口的 `stats.updated` |
-| `answer/AnswerFacts` | 给 G 的只读事实：按轮次的作答事实、已公布轮次、冻结名单、计数与轮次状态 |
-| `V201__question_round_lookup_indexes.sql` | 题库列表与自动截止巡检需要的两个索引；只依赖 V001，可乱序执行 |
+## 1. 从哪里接手
 
-## 与各成员的接入点
+B 的代码在 `backend/src/main/java/edu/classroom/question`（题库）与 `edu/classroom/answer`（轮次、作答、统计），迁移为 `V201__question_round_lookup_indexes.sql`。
 
-| 对接成员 | 我使用的入口 | 我提供的入口/约定 |
+| 场景 | 操作与代码入口 | 关键行为 |
 |---|---|---|
-| A | `RoomAccess`、`RoomRepository`、`ClassroomWriter.lock`、`IdempotencyExecutor`、`EventAppender`、`RoomModels` | `RoundViews.latestPublished` 依赖我在**同一事务**写入的 `ROUND_OPENED`；`RoundClosure` 的 `CLOSED`/`version+1` 语义与我的 `close` 完全一致 |
-| C | `RateLimitService.acquire(ANSWER_SUBMIT)`、`RoundStatisticsProvider` SPI、`EventVisibilityProjector` 的字段口径 | 5 类事件 payload 与投影逐字段对齐：`ROUND_OPENED.round.options[].optionId` 必须齐全（C 会按 `option_order` 重排）、学生视图 `solution` 由我置空、`ANSWER_ACCEPTED.answer.isCorrect` 我给教师真值 |
-| D | 无直接数据依赖 | 举手要求课堂 RUNNING，我的 `open` 用同一状态判断；`ROUND_CLOSED` 只改状态，不影响通话名额 |
-| E | API-07/23/24/25/26/27/28/31/32 | 教师端可据此实现题库编辑、发题、统计图与明细；统计推送已通 |
-| F | API-25/29/30 | 学生端做题：`/answers/me` 是"丢失响应后先查询再重试"的入口；`answer:null` 表示未提交 |
-| G | 无（我不依赖 G 的接口） | `AnswerFacts` + `revealedRoundIds` + `frozenStudentIds` + `tally`，诊断与二次测验可直接使用；知识点行仍由 G 的 API-06 负责创建 |
-| H | 无 | 事务提交语义与 `ANSWER_SUBMITTED` 观测面：答案成功必有回执、事件与 Outbox 同事务；T02/T03/T04/T05/T07 的集成用例、200 人规模用例与真实 Redis 用例可直接用于故障与压测脚本 |
+| 题库与版本 | [QuestionService](../backend/src/main/java/edu/classroom/question/QuestionService.java) · [QuestionController](../backend/src/main/java/edu/classroom/question/QuestionController.java) | 题目内容存 `question_version` 不可变；修订生成 `version+1`，旧版本保留；归档只标记不删除；列表默认只返回未归档题目，按知识点过滤。 |
+| 建轮次与发题 | [RoundService](../backend/src/main/java/edu/classroom/answer/RoundService.java) · [OptionOrder](../backend/src/main/java/edu/classroom/answer/OptionOrder.java) | 建轮次时绑定题目版本；开题在**同一事务**冻结 JOINED 名单、题目版本、`deadlineAt` 和每名学生的选项顺序（HMAC 稳定乱序），并追加 `ROUND_OPENED`。课堂必须 RUNNING，且同一课堂最多一个 OPEN。 |
+| 作答与回执 | [AnswerService](../backend/src/main/java/edu/classroom/answer/AnswerService.java) · [Grading](../backend/src/main/java/edu/classroom/answer/Grading.java) | 先查已有答案、再判截止与资格。同键重放返回原回执；不同键相同选项返回原回执；改答返回 `ANSWER_ALREADY_SUBMITTED`。答案与 `ANSWER_ACCEPTED` 共用 A 的 `EventAppender.appendSequenced` 序号，`room_seq` 与事件序号必然一致。 |
+| 统计与缓存 | [StatisticsService](../backend/src/main/java/edu/classroom/answer/StatisticsService.java) · [RedisStatisticsStore](../backend/src/main/java/edu/classroom/answer/RedisStatisticsStore.java) · [RoundStatisticsProviderAdapter](../backend/src/main/java/edu/classroom/answer/RoundStatisticsProviderAdapter.java) | 口径：唯一答案行数、正确率=正确/已提交、参与率=已提交/冻结人数；分母为 0 返回 `null`。缓存带 `throughSeq`，`minSeq` 覆盖不足回库重算；Redis 不可用退化为未命中。实现 C 的 SPI，教师端自动收到 `stats.updated`。 |
+| 截止、公布与自动截止 | [RoundAutoCloser](../backend/src/main/java/edu/classroom/answer/RoundAutoCloser.java) | 人工 close 与自动巡检共用写锁与状态判断；结课由 A 的 `RoundClosure` 关闭 OPEN 轮次，结课后仍允许公布。 |
+| 给 G 的事实入口 | [AnswerFacts](../backend/src/main/java/edu/classroom/answer/AnswerFacts.java) | 只读：按轮次的作答事实、已公布轮次、冻结名单、计数与轮次状态。诊断与二测比较直接使用。 |
 
-## 需要特别说明的语义
+## 2. 接口对照与验收边界
 
-1. **截止判定的时间来源**：`open` 用 `ClassroomWriter.lock` 返回的**数据库时间**写 `deadlineAt`；`submit` 用同一把锁返回的 `now` 与 `deadlineAt` 比较，要求严格小于。客户端时间不参与判定。
-2. **幂等与已有答案的顺序**：同键重放 → 原回执；不同键同选项 → 200 + 原回执；不同键不同选项 → `ANSWER_ALREADY_SUBMITTED`；无已有答案才判截止与资格。这个顺序保证"丢响应后重试"永远返回原回执，即使已经截止。
-3. **序号一致性**：`submit` 在持有课堂写锁时读 `classroom_writer.last_seq` 预估序号，插入答案后用 `EventAppender.append` 追加事件；锁保证两者相同，代码里有断言，不一致直接回滚。
-4. **选项顺序**：`shuffleOptions=false` 也写 `option_order`（原顺序），读取路径只有一条分支；`app.rounds.option-seed` 必须两个实例一致，生产环境用 `ROUND_OPTION_SEED` 注入。
-5. **统计分母**：`eligibleCount` 是开题冻结人数，`submittedCount` 是唯一答案行数；`correctRate` 在 `submittedCount=0` 时为 `null`，`participationRate` 在 `eligibleCount=0` 时为 `null`。
-6. **新增配置**：`app.rounds.*`（option-seed、auto-close-enabled/ms/batch、statistics-cache-enabled/ms）；测试 profile 关闭自动巡检与缓存，保证用例确定性。
+HTTP 前缀 `/api/v1`。B 的 15 项在 [api-status.json](api-status.json) 中已为"已实现（MySQL验证）"，与 [接口交付清单](module-handoffs.md) 一致。
 
-## 尚未完成 / 已知限制
+| 计划书 | 接口与协作方 | 本轮结果 |
+|---|---|---|
+| FR03 | G · API-05/06，B · API-07～11 | 知识点由 G 的接口创建，B 的建题、按版本读取、修订、归档、列表实测通过；真实课堂用 G 的知识点走通。 |
+| FR04～06 | B · API-23～32，C/F · 统计推送和学生作答 | 建轮次、开题冻结、个人视图、提交、截止、公布、统计、明细、本人作答全部实测；5 人参与率 100%、正确率 60%。 |
+| FR09 | A/C/F/G · API-22、41～43，B · 答案与事件同事务 | 答案、事件与 Outbox 同事务；开题事件与轮次行同事务，A 的快照能读到当前轮次。跨节点恢复由 C/H 的工具验证。 |
+| FR11～12 | G · API-44/45，B · 题目、轮次与作答事实 | 二测换同知识点新题：6 人作答、配对 5 人、60%→80%（+20 个百分点）；诊断 11 份样本、8 份正确、状态 `CONSOLIDATE`。规则本身由 G 实现。 |
+| FR13～14 | H · API-46/47、部署与压测 | 200 人功能面已测（200 条作答、序号唯一、统计 200/200）；P99 与 Compose 对账待 H。 |
 
-- **真实 Redis 已在本机验证**：用 `redis:7.4` 容器跑通 `RedisStatisticsStoreIT`（键前缀 `classroom:stats:`、TTL、覆盖写、Redis 不可用降级）。该用例由 `CLASSROOM_TEST_REDIS_HOST/PORT/PASSWORD` 开关，未配置时自动跳过，H 可在 Compose 环境按同一变量复现。
-- **E/F 页面联调未进行**：教师端与学生端页面尚未交付，我的接口只用 HTTP 断言验证。
-- **G 的诊断/比较未联调**：`AnswerFacts` 已就绪，但 API-44/45 由 G 实现，尚未对接。
-- **跨节点（两进程）与压测未做**：`autoClose` 的并发串行化用同一 JVM 的两个线程验证（`RoundScaleIT`），两个真实应用进程的版本与 P99 由 H 验收；200 人规模的功能正确性已由 `RoundScaleIT` 覆盖（200 条作答、序号唯一、统计 200/200）。
-- **MySQL 版本差异**：本机用 MySQL 8.4.9 验证；CI 使用固定摘要的 8.0 镜像，`FOR UPDATE OF r` 等语法两者都支持，最终以 CI 结果为准。
+## 3. 测试证据
 
-## 与 main 合并后的接入（2026-12-15）
+| 检查 | 本次执行结果 | 覆盖范围 |
+|---|---|---|
+| `mvn -Pintegration verify`（空库重建后一次运行） | **BUILD SUCCESS**：单元 **208** 项、集成 **113** 项，失败/错误/跳过均为 0 | 后端全项目；B 新增单元 15 项、集成 46 项（含 A/C/D/F/G/H 用例） |
+| 真实 MySQL 8.4.9 + Redis 7.4 | 通过 | 迁移 V001→V201、`RedisStatisticsStoreIT` 5 项（键前缀、TTL、覆盖写、降级） |
+| `node tools/check-contract.mjs` | `PASS: 47 HTTP 接口，引用、写入约定、负责人和交接表一致` | 契约、引用、负责人、交接表 |
+| `node tools/smoke-answers.mjs` | 全部通过（46 项断言） | 知识点(G)→建题→课堂/加入→开题→5 人作答→统计→第 6 人越权→截止/公布→二测→诊断 |
+| `node tools/reconcile.mjs --no-db` | C2、C5、C6 通过；C1/C3/C4/C7 因本地未用 compose 的 mysql 容器而 SKIP | 26 条事件、扫描到上界、学生视角 10/26、回放 `headSeq` = 快照 `throughSeq` |
+| C7 同口径人工核对（API 回执 vs 数据库答案） | 11 = 11，缺失 0、多余 0 | 两个轮次、全部学生 |
 
-- B 的实现已 rebase 到 `main` @ `2113323`，与 F/G/H/D/C 的交付在同一基线上。
-- 作答序号改用 A 的 `EventAppender.appendSequenced(roomId, type, seq -> payload)`：事件载荷与答案行由同一个 `seq` 生成，不再需要锁内预估。
-- 新增 `tools/smoke-answers.mjs`：用预置账号跑完整答题链路与真实二测，样例写入 `artifacts/sample-classroom.json`，可直接交给 E/F/G 复现。
+### 真实课堂对账
 
-## 本地验证
+样例课堂 `321e0cc4-8386-4dc1-ba06-ed32e0df8f80`，加入码 `479742`（脚本自动创建，可重跑生成新课堂）。
 
-见 [B 模块验证记录](test-reports/b-member-verification.md)。命令为 `backend/mvnw -Pintegration verify`；本机用独立 MySQL 库 `classroom_it` 代替容器，配置方式同 [运行与验收](testing.md)。
+| 项 | 实测 |
+|---|---|
+| 第一轮（5 人） | 提交 5、正确 3、正确率 0.6、参与率 1.0、选项次数和 5；`throughSeq` 13 覆盖最后一条答案（roomSeq 9～13） |
+| 第 6 人开题后加入 | 能读取本轮的题目（`eligible=false`），提交返回 403 `NOT_ELIGIBLE` |
+| 公布前后 | 公布前 `solution=null`、回执 `isCorrect=null`；公布后学生读到标准答案与本人判分 |
+| 第二轮二测（6 人） | 冻结 6 人；全班 5/6 正确；配对 5 人，`beforeRate=0.6`、`afterRate=0.8`、`changePercentagePoints=20` |
+| 诊断（API-44） | `roundCount=2`、`responseCount=11`、`correctCount=8`、`correctRate=0.7273`、`status=CONSOLIDATE` |
+| 样例标识 | `artifacts/sample-classroom.json`（roomId、joinCode、两轮 roundId、学生账号与期望指标） |
 
+### 异常及处理
 
+- **E 报告中的 404**：main 未合入 B；B 分支上 47 项接口全部有入口。请求路由为 `/api/v1/questions`、`/api/v1/rooms/{roomId}/rounds`。
+- **幂等与截止的顺序**：先查已有答案再判截止；若写反，丢响应后的重试会被判 `ROUND_CLOSED`，答案落在成功与失败之间。已有回归用例覆盖。
+- **序号一致性**：起初在锁内预估序号再断言；main 上 A 新增 `appendSequenced` 后改为同一个序号函数生成答案与事件，旧做法与断言已删除。
+- **本地环境**：Docker Hub 不可达，MySQL 用本机 8.4.9 独立端口 3307（`CLASSROOM_TEST_DB_URL`），Redis 用镜像站 `redis:7.4`（端口 16379）；均不指向业务库。
+- **G 的新改动**：main 快照（fa3fb6d）比本地基线新，已合入 G 的诊断配置与回放播放器相关文件，并重跑全套验证。
+
+## 4. 如何复跑
+
+后端需 JDK 17（`pom.xml` 的 enforcer 要求 `[17,18)`）、Maven 3.9+；前端与浏览器验收按 E 报告的步骤。
+
+```powershell
+# 1. 准备独立测试库（不要指向业务库）
+$env:CLASSROOM_TEST_DB_URL = 'jdbc:mysql://127.0.0.1:3307/classroom_it?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true'
+$env:CLASSROOM_TEST_DB_USER = 'classroom'
+$env:CLASSROOM_TEST_DB_PASSWORD = '<测试库密码>'
+
+# 2. 可选：有 Redis 时启用真实缓存用例，未设置自动跳过
+$env:CLASSROOM_TEST_REDIS_HOST = '127.0.0.1'
+$env:CLASSROOM_TEST_REDIS_PORT = '16379'
+$env:CLASSROOM_TEST_REDIS_PASSWORD = '<测试 Redis 密码>'
+
+# 3. 全套验证
+cd backend
+.\mvnw.cmd -B -ntp -Pintegration verify
+cd ..
+node tools/check-contract.mjs
+
+# 4. 启动一个带预置账号的后端（示例：本机 18080），再跑样例课堂
+#    需要 SEED_ENABLED=true、SEED_STUDENT_COUNT>=6，密码取 .env
+node tools/smoke-answers.mjs --base http://127.0.0.1:18080
+node tools/reconcile.mjs --base http://127.0.0.1:18080 --room <上一步输出的 roomId> --no-db
+```
+
+`smoke-answers.mjs` 会创建课堂、知识点、两轮题目并作答，是**演示数据**；证据写入 `artifacts/`，已被 gitignore。
+
+## 5. 解除阻塞后的签收条件
+
+| 顺序 | 负责人及操作 | 通过标准 |
+|---|---|---|
+| 1 | **E、F 用 B 分支的 15 项接口联调真实课堂**（浏览器） | 与样例 1 一致：5 人开题后第 6 人加入只能看题；5 人全答 3 人答对；教师无需刷新看到参与率 100%、正确率 60%；公布前学生看不到标准答案。 |
+| 2 | **E、F、G 同课堂完成诊断、二测与回放** | 与样例 2 一致：配对 5 人 60%→80%（+20 个百分点）；公布前后按序号核对历史状态。 |
+| 3 | **H 在 Compose 双实例下跑 `reconcile.mjs`（含 DB：C1/C3/C4/C7）与 `load-driver.mjs --scenario answers`、100 轮对账** | 回执与数据库逐条一致；200 人集中作答 P99 < 1 秒；故障样本分开记录。 |
+
+前两项的数据面已由 `smoke-answers.mjs` 在真实 MySQL 上验证；待补的是浏览器与 Compose 环境下的记录。
