@@ -43,9 +43,18 @@
 - `app.replay.snapshot-enabled=false`（`application-test.yml` 中的测试配置）只关闭周期扫描；`ReplaySnapshotService.generate` 由测试直接调用，`ReplayIT` 仍覆盖生成路径。
 - 前端未改动，OpenAPI 未变更，`src/shared/api/generated.ts` 不需要重新生成。2026-12-11 在本地补跑 `npm run api:check`（契约与生成类型一致）、`npm run build`（Vite 构建通过）与 `npm test`（9 个文件、39 项通过），全部通过。
 
+## 2026-12-17：回放播放控制（联调清单 P1）
+
+按 2026-12-14 阻塞清单中 G 的 P1“补齐两端的回放操作”，新增共用播放控制器并接入学生页：
+
+- 新增 `frontend/src/features/replay/replay-player.ts`（`ReplayPlayer`）、`replay-source.ts`、`use-replay-player.ts`、`ReplayControls.vue`；`ReplayPage.vue` 改为复用这些模块，教师页按同一方式接入。
+- `replay-player.test.ts` 9 项：1500 条事件下 `seek('1234')` 精确落到 1234、活动轮次为 `r-1230`；越界与非法序号只提示、不改位置；`step(±1)` 步进；播放按 `occurredAt` 间隔推进、暂停后不推进、倍速 2x 与播放中切回 1x 的剩余时间换算；到 `headSeq` 自动停止；权限过滤后空事件仍推进扫描上界。
+- 前端完整套件 17 个文件、82 项通过（上一版 73 项 + 新增 9 项）；`npm run typecheck`、`npm run build` 通过。
+- 后端与 OpenAPI 未改动，未重跑 MySQL 集成；无新接口、无新迁移。教师路由与页面由 E 接入，复用同一控制器与控件。
+
 ## 未覆盖与边界
 
 1. **事件保留窗口清理**：`CURSOR_EXPIRED` 分支已实现，但本轮没有构造“事件被裁剪”的数据库状态，因此没有实测样本；清理作业需要先生成覆盖边界的快照，属于后续工作。
 2. **双实例回放**：回放与诊断是只读 HTTP 接口，共享数据库；本轮没有在 app-a/app-b 各连一次验证，因为 C 的双实例 IT 已覆盖会话与事件链路，G 的查询不依赖实例本地状态。
 3. **规模**：测试数据为 2～5 名学生的小课堂；“200 人、十余轮”的快照体积与生成耗时只在设计上评估，未纳入本轮测量（属 H 的性能验收）。
-4. **B/D 接线**：诊断、比较与回放读取契约表与真实事件，测试夹具 `ReplayFixtures` 只建数据、不注册替代接口；B/D 完成后无需修改 G 的代码，但需要保持事件 payload 字段与 [G 成员交接说明](../g-member-handoff.md) 中列出的形状一致。
+4. **B 接线**：诊断、比较与回放读取契约表与真实事件，测试夹具 `ReplayFixtures` 只建数据、不注册替代接口；B 完成后无需修改 G 的代码，但需要保持事件 payload 字段与 [G 成员交接说明](../g-member-handoff.md) 中列出的形状一致。

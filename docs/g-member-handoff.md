@@ -63,6 +63,31 @@ API-05、API-06 只对教师开放（学生 403），且只读写本人的知识
 - `firstSeq`、`headSeq`、`throughSeq`、`roomSeq` 都是十进制字符串，前端用 `BigInt` 比较，不要转成 `Number`。
 - 回放中的答案可见性跟随**历史时刻**：定位到公布之前，`solution` 与 `isCorrect` 都是 `null`，不要拿当前课堂的公布状态去覆盖。
 
+## 回放播放控制（E/F 共用）
+
+`frontend/src/features/replay/` 提供一份与页面布局无关的播放控制器，教师页与学生页各接自己的页面：
+
+| 文件 | 作用 |
+|---|---|
+| `replay-player.ts` | `ReplayPlayer`：打开、精确 `seek(seq)`、`step(±1)`、`play`/`pause`、`setSpeed`；按 `occurredAt` 的间隔推进，到达 `headSeq` 自动停 |
+| `replay-source.ts` | `ReplaySource` 接口与 HTTP 实现，对应上面三步接口；测试用内存数据源替换 |
+| `use-replay-player.ts` | Vue 薄封装：`const { view, player } = useReplayPlayer({ roomId, viewerId })`，卸载时停止计时器 |
+| `ReplayControls.vue` | 可直接复用的控件：上一个/播放/暂停/下一个、倍速、滑块、定位序号输入 |
+| `ReplayPage.vue` | 学生页，已接入上述控件与控制器 |
+
+教师页接入（E）：
+
+```ts
+const { view, player } = useReplayPlayer({ roomId, viewerId: currentUser.value!.userId })
+onMounted(() => { void player.open() })
+```
+
+模板里放 `<ReplayControls :view="view" :player="player" />`，轮次、队列、文字按教师页布局渲染；`view.state` 就是 `ReplayState`，`view.status` 是 `idle | loading | paused | playing | error`。
+
+- 播放节奏按事件 `occurredAt` 的间隔除以倍速；同一时间戳的事件按 `roomSeq` 依次应用。`setSpeed` 在播放中按剩余时间换算，不跳变。
+- 定位使用 `atSeq` 的最近快照再按页补齐，`[0, headSeq]` 内任意序号都能精确到达；`appliedSeq` 是已经完整应用的扫描上界（权限过滤后的隐藏事件也计入），不会原地打转。
+- 不新增接口，后端 API-42/43/41 不变。`replay-player.test.ts` 用 1500 条事件验证：精确到达 1234（活动轮次为 `r-1230`）、越界与非法序号提示、步进、播放/暂停/倍速与到末尾停止。
+
 ## 诊断与二次测验规则（diag-v1）
 
 | 条件 | 结论 |
@@ -90,8 +115,8 @@ API-05、API-06 只对教师开放（学生 403），且只读写本人的知识
 | B | `question`、`question_version`、`question_round`、`round_eligibility`、`answer` 五张表 | 发布轮次必须在同一事务写 `ROUND_OPENED` 且携带完整 `round`（含 `solution`、`eligibleCount`、冻结版本）；截止/公布追加 `ROUND_CLOSED`/`ROUND_REVEALED`；答案事件要带 `userId` 与 `answer`（`isCorrect` 可为 `null`，回放会按冻结答案重算） |
 | C | `RoomEventRepository`、`EventType` 15 类事件、API-41 分页 | 事件 payload 形状以 `EventVisibilityProjector` 读取的字段为准；回放不消费心跳、`stats.updated`、SDP/ICE；事件被清理时必须先落快照并推进 `firstSeq`，否则 `CURSOR_EXPIRED` 判断会失效 |
 | D | `HAND_RAISED`、`HAND_CANCELLED`、`CALL_CHANGED`、`CALL_TEXT` | 事件中的 `hand`/`call`/`message` 要带完整字段（`queueSeq`、`displayName` 可缺省，回放会从 `app_user` 补姓名）；被邀请时发送 `CALL_CHANGED` 即可让举手离开等待队列 |
-| E | API-42/43/44/45 | 教师端诊断卡显示 `reason` 原文与推荐题；回放页按 `manifest.headSeq` 固定上界，公布新内容后重新打开；定位后从 `snapshotSeq` 起补事件 |
-| F | API-42/43 与 API-41 | 学生端回放不需要新接口；历史公布前 `solution`/`isCorrect` 为 `null`，界面按此显示 |
+| E | API-42/43/44/45 | 教师端诊断卡显示 `reason` 原文与推荐题；回放页按 `manifest.headSeq` 固定上界，公布新内容后重新打开；定位后从 `snapshotSeq` 起补事件；播放控件直接复用 `useReplayPlayer` + `ReplayControls` |
+| F | API-42/43 与 API-41 | 学生端回放不需要新接口；历史公布前 `solution`/`isCorrect` 为 `null`，界面按此显示；学生页已接入 `ReplayControls` |
 | H | `app.replay.*` 配置、`room_snapshot` 行数 | 快照约每 200 个事件一行、包含课堂全部答案，需计入备份与磁盘评估；关闭 `snapshot-enabled` 不影响正确性，只影响回放定位速度 |
 
 ## 配置项
@@ -111,12 +136,12 @@ app:
 
 - 单元测试：`DiagnosisRulesTest`、`RetestCalculatorTest`、`RoomStateApplierTest` 共 20 项。
 - 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT` 共 19 项。
-- 前端：2026-12-11 本地补跑 `npm run api:check`、`npm run build` 与 `npm test`（39 项）全部通过；G 未改动前端代码与 OpenAPI。
+- 前端：2026-12-17 在最新 main 上新增回放播放控制相关测试，`npm test`（17 个文件、82 项）、`npm run typecheck` 与 `npm run build` 全部通过；G 未改动 OpenAPI。
 - 命令、环境与逐条结果见 [G 模块验证记录](test-reports/g-member-verification.md)。
 
 ## 已知边界
 
-1. B 的题库/轮次/答案 HTTP 接口、D 的举手连麦接口尚未实现。G 的诊断、比较与回放直接读契约表与真实事件，B/D 接线后不需要改 G 的代码；测试夹具 `ReplayFixtures` 只用于测试，不注册替代接口。
+1. B 的题库/轮次/答案 HTTP 接口尚未实现（2026-12-14 清单：47 项中 32 项有入口，剩余 15 项归 B）；D 的举手与通话已接入。G 的诊断、比较与回放直接读契约表与真实事件，B 接线后不需要改 G 的代码；测试夹具 `ReplayFixtures` 只用于测试，不注册替代接口。
 2. 事件保留窗口清理尚未实现，因此 `firstSeq` 目前通常是 1，`CURSOR_EXPIRED` 只在事件被裁剪后才会出现；清理作业需要先生成覆盖清理边界的快照。
 3. 回放不重现媒体、心跳与统计推送（符合契约），页面重放的是题目、作答、队列、通话状态与文字。
 4. 快照是完整状态而不是增量，单课堂事件数很大时行体积会增长；当前演示规模（200 人、十余轮）可直接使用。
