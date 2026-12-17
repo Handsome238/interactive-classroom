@@ -15,25 +15,28 @@ import org.springframework.transaction.annotation.Transactional;
 public class DiagnosticsService {
     private final DiagnosticsRepository repository;
     private final RoomAccess access;
+    private final DiagnosisProperties properties;
 
-    public DiagnosticsService(DiagnosticsRepository repository, RoomAccess access) {
+    public DiagnosticsService(DiagnosticsRepository repository, RoomAccess access, DiagnosisProperties properties) {
         this.repository = repository;
         this.access = access;
+        this.properties = properties;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public DiagnosisModels.Diagnostics diagnostics(UUID roomId, SessionUser user) {
         access.requireTeacher(roomId, user);
         long head = repository.head(roomId);
+        var thresholds = properties.thresholds();
         var items = repository.aggregates(roomId).stream().map(aggregate -> {
-            var outcome = DiagnosisRules.evaluate(aggregate.responses(), aggregate.corrects());
+            var outcome = DiagnosisRules.evaluate(aggregate.responses(), aggregate.corrects(), thresholds);
             List<UUID> recommended = repository.recommendedQuestions(user.userId(), aggregate.knowledgePointId(), roomId, 3);
             return new DiagnosisModels.KnowledgeDiagnostic(aggregate.knowledgePointId(), aggregate.name(), aggregate.rounds(),
                 aggregate.responses(), aggregate.corrects(), outcome.correctRate(), aggregate.participants(),
                 outcome.status().name(), outcome.reason(), recommended);
         }).toList();
         return new DiagnosisModels.Diagnostics(roomId, Long.toString(head), repository.now(), items,
-            DiagnosisRules.RULE_VERSION);
+            properties.getRuleVersion());
     }
 
     /**

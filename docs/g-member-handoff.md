@@ -9,7 +9,7 @@ G 负责的 HTTP 接口是 API-05、API-06、API-42、API-43、API-44、API-45�
 | API-05、API-06 | 教师维护自己的知识点目录；同键重放返回 200 与 `X-Idempotent-Replay: true`；同名返回 409 `KNOWLEDGE_DUPLICATE`；学生 403；创建与幂等记录在同一事务提交 |
 | API-42 | 打开回放：固定 `headSeq`、`firstSeq`（最早保留事件，空课堂为 0）、`durationMs`、`snapshotIntervalEvents=200`、`mediaIncluded=false`；进行中的课堂也可复盘 |
 | API-43 | 定位快照：返回不晚于 `atSeq` 的最近快照并按访问者裁剪；`atSeq` 超过上界 409 `CURSOR_AHEAD`，早于保留窗口 410 `CURSOR_EXPIRED`，格式非法 400 `VALIDATION_FAILED` |
-| API-44 | 知识点诊断：只统计 `REVEALED` 轮次；样本数、正确率、参与人数、diag-v1 四档结论与推荐题；无已公布轮次时 `items` 为空 |
+| API-44 | 知识点诊断：只统计 `REVEALED` 轮次；样本数、正确率、参与人数、按 `app.diagnosis` 配置的四档结论与推荐题；无已公布轮次时 `items` 为空 |
 | API-45 | 二次测验比较：只取两轮均作答的学生配对；没有共同样本时三个比率为 `null`；原轮次/知识点/题目/公布状态不符合时 422 `RETEST_INVALID` |
 | 历史快照 | `ReplaySnapshotScheduler` 周期扫描，累计 200 个事件或发生截止/公布/结课切换后补充生成；快照在同一 `REPEATABLE_READ` 视图内写入 |
 
@@ -88,7 +88,7 @@ onMounted(() => { void player.open() })
 - 定位使用 `atSeq` 的最近快照再按页补齐，`[0, headSeq]` 内任意序号都能精确到达；`appliedSeq` 是已经完整应用的扫描上界（权限过滤后的隐藏事件也计入），不会原地打转。
 - 不新增接口，后端 API-42/43/41 不变。`replay-player.test.ts` 用 1500 条事件验证：精确到达 1234（活动轮次为 `r-1230`）、越界与非法序号提示、步进、播放/暂停/倍速与到末尾停止。
 
-## 诊断与二次测验规则（diag-v1）
+## 诊断与二次测验规则（默认 diag-v1）
 
 | 条件 | 结论 |
 |---|---|
@@ -97,7 +97,9 @@ onMounted(() => { void player.open() })
 | 60% ≤ 正确率 < 80% | `CONSOLIDATE`，建议用同知识点新题巩固 |
 | 正确率 ≥ 80% | `STABLE`，理解较稳定 |
 
-阈值用整数交叉相乘比较（`correct*100` 对 `responses*60` / `responses*80`），避免 60%/80% 边界上的浮点误差。推荐题按同知识点、本课堂未使用、未归档筛选，再按 `created_at`、`question_id` 排序取前 3。
+规则版本、样本门槛和两个分界来自 `app.diagnosis.*`（`rule-version`、`min-responses`、`review-below`、`consolidate-below`），由 `DiagnosisProperties` 绑定并在启动时校验 `0 ≤ review-below < consolidate-below ≤ 1`；API-44 的 `ruleVersion` 返回配置值。修改规则必须同步测试与项目文档。
+
+判定把阈值换算成万分比做整数比较（`correct*10000` 对 `responses*threshold*10000`），避免 60%/80% 边界上的浮点误差。推荐题按同知识点、本课堂未使用、未归档筛选，再按 `created_at`、`question_id` 排序取前 3。
 
 二次测验的前置条件：`roundId` 指向的轮次已 `REVEALED` 且 `source_round_id` 非空；原轮次属于同一课堂且已 `REVEALED`；两轮题目不同、题目版本的知识点相同。变化百分点为两名共同样本正确率之差乘 100，保留 1 位小数。诊断的 `items` 按知识点名称排序；`throughSeq` 是数据覆盖上界，不是“只统计到这个序号”。
 
@@ -128,14 +130,19 @@ app:
     snapshot-interval-events: 200
     snapshot-scan-ms: 2000
     snapshot-batch: 50
+  diagnosis:
+    rule-version: diag-v1
+    min-responses: 5
+    review-below: 0.60
+    consolidate-below: 0.80
 ```
 
-部署时可用环境变量 `REPLAY_SNAPSHOT_ENABLED=false` 关闭扫描（不影响六个接口的正确性，只影响回放定位速度）。扫描使用独立的 `replayTaskScheduler`，不与 Outbox 发布、2 秒补偿巡检争用线程。
+部署时可用环境变量 `REPLAY_SNAPSHOT_ENABLED=false` 关闭扫描（不影响六个接口的正确性，只影响回放定位速度）。诊断规则调整后必须同步 `DiagnosisRulesTest`、`DiagnosticsIT`、`DiagnosisConfigurationIT` 与本文档；当前默认值保持计划书的 diag-v1、5 份、60%、80%。扫描使用独立的 `replayTaskScheduler`，不与 Outbox 发布、2 秒补偿巡检争用线程。
 
 ## 本地验证
 
-- 单元测试：`DiagnosisRulesTest`、`RetestCalculatorTest`、`RoomStateApplierTest` 共 20 项。
-- 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT` 共 19 项。
+- 单元测试：`DiagnosisRulesTest`（11 项，含默认阈值与配置阈值）、`DiagnosisPropertiesTest`（3 项）、`RetestCalculatorTest`（6 项）、`RoomStateApplierTest`（6 项）。
+- 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT` 共 19 项；另加 `DiagnosisConfigurationIT`，用 `app.diagnosis.*` 覆盖验证配置真正驱动诊断。
 - 前端：2026-12-17 在最新 main 上新增回放播放控制相关测试，`npm test`（17 个文件、82 项）、`npm run typecheck` 与 `npm run build` 全部通过；G 未改动 OpenAPI。
 - 命令、环境与逐条结果见 [G 模块验证记录](test-reports/g-member-verification.md)。
 

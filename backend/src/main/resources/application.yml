@@ -100,6 +100,12 @@ app:
     snapshot-interval-events: 200
     snapshot-scan-ms: 2000
     snapshot-batch: 50
+  diagnosis:
+    # 计划书 3.3：阈值与规则版本保存在配置中；修改规则时同步测试与项目文档。
+    rule-version: diag-v1
+    min-responses: 5
+    review-below: 0.60
+    consolidate-below: 0.80
   allowed-origins: ${APP_ALLOWED_ORIGINS:https://localhost:8443}
   management:
     username: ${MANAGEMENT_USER:monitor}

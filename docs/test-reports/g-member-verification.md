@@ -52,6 +52,16 @@
 - 前端完整套件 17 个文件、82 项通过（上一版 73 项 + 新增 9 项）；`npm run typecheck`、`npm run build` 通过。
 - 后端与 OpenAPI 未改动，未重跑 MySQL 集成；无新接口、无新迁移。教师路由与页面由 E 接入，复用同一控制器与控件。
 
+## 2026-12-17：诊断规则配置化（联调清单 P2）
+
+按 2026-12-14 阻塞清单中 G 的 P2“把诊断规则与计划书对齐”：
+
+- 新增 `DiagnosisProperties`（`app.diagnosis.rule-version`、`min-responses`、`review-below`、`consolidate-below`）和 `DiagnosisConfiguration`；`DiagnosisRules` 不再持有写死的 5/60%/80% 与 `diag-v1`，判定改为按传入阈值用万分比整数比较；`DiagnosticsService` 注入配置，API-44 的 `ruleVersion` 返回配置值。
+- 配置在启动时校验：`review-below < consolidate-below`，两者在 0..1；`min-responses ≥ 1`。默认值与计划书一致（diag-v1、5 份、60%、80%）。
+- 测试：`DiagnosisRulesTest` 11 项（原 8 项的 0/4/5 份与 59/60/79/80% 边界保留，新增配置阈值改变结论、提示语带配置门槛、非法阈值）；新增 `DiagnosisPropertiesTest` 3 项；新增 `DiagnosisConfigurationIT`（用 `@TestPropertySource` 覆盖为 2 份、60%/90%、`diag-test`，2 份 50% 由 INSUFFICIENT 变为 REVIEW，验证配置真正生效）。原有 `DiagnosticsIT` 5 项保持通过。
+- 后端单元测试 193 项通过；本地 MySQL 上 `DiagnosisConfigurationIT` 1 项、`DiagnosticsIT` 5 项通过。无新接口、无迁移。
+- `application.yml` 增加 `app.diagnosis` 默认值；交接说明与验证记录同步。
+
 ## 未覆盖与边界
 
 1. **事件保留窗口清理**：`CURSOR_EXPIRED` 分支已实现，但本轮没有构造“事件被裁剪”的数据库状态，因此没有实测样本；清理作业需要先生成覆盖边界的快照，属于后续工作。
