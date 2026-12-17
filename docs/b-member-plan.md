@@ -230,7 +230,7 @@ B → H：事务提交语义 + T03 证据 ────────────�
 
 ---
 
-## 七 任务卡（24 项，与 `b-task-board.csv` 一一对应）
+## 七 任务卡（24 项，与 `b-member-task-board.csv` 一一对应）
 
 | 编号 | 任务 | 类型 | 依赖 | 主要验收证据 |
 |---|---|---|---|---|
@@ -351,7 +351,7 @@ persistence/RoundRepository.java, EligibilityRepository.java,
 
 ## 十一 进度怎么记
 
-1. **每次动工前**：在 `docs/b-progress.md` 追加一条"本轮目标"，从 `docs/b-task-board.csv` 挑 1～3 张卡，状态改 `进行中`。
+1. **每次动工前**：在 `docs/b-member-progress.md` 追加一条"本轮目标"，从 `docs/b-member-task-board.csv` 挑 1～3 张卡，状态改 `进行中`。
 2. **每次收工**：写"完成/未完成/证据位置/新发现阻塞"，卡片状态改 `已完成` 或保持 `进行中`，并记录命令输出路径。
 3. **每个阶段收尾**：更新 `docs/api-status.json` → 跑 `node tools/sync-contract-index.mjs` → 跑 `node tools/check-contract.mjs` → 把结果写进 `docs/test-reports/b-member-verification.md`。
 4. **状态词统一**：`待开始 / 进行中 / 已完成（单测）/ 已完成（MySQL）/ 已完成（联调）/ 阻塞`。**没有证据不许写"已完成"**（计划书 10.4 的要求）。

@@ -4,7 +4,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 代码基线 | `interactive-classroom` @ `fa3fb6d`（main，含 F/G/H/D/C 交付与 G 诊断配置化）+ B 的实现（分支 `b/question-answer`） |
+| 代码基线 | `interactive-classroom` @ `fa3fb6d`（main，含 F/G/H/D/C 交付与 G 诊断配置化）+ B 的实现；已合入 main `74fe718` |
 | JDK | Microsoft OpenJDK 17.0.21.1（`C:\Users\pc\.seatkeeper-tools\jdk-17.0.21.1+2`） |
 | Maven | Apache Maven 3.9.9（`C:\Users\pc\.seatkeeper-tools\apache-maven-3.9.9`） |
 | 数据库 | MySQL 8.4.9 本机独立实例，端口 3307，库 `classroom_it`（空库由 Flyway 重建） |

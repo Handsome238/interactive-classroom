@@ -2,7 +2,7 @@
 
 > 用途：逐轮记录"做了什么 / 证据在哪 / 卡在哪"，作为交付时的过程证据。
 > 规则：没有证据不写"已完成"；阻塞必须写清"等谁、等什么、我的绕行方案"。
-> 任务卡明细见 [b-task-board.csv](b-task-board.csv)，整体方案见 [b-member-plan.md](b-member-plan.md)。
+> 任务卡明细见 [b-member-task-board.csv](b-member-task-board.csv)，整体方案见 [b-member-plan.md](b-member-plan.md)。
 
 ---
 
@@ -65,7 +65,7 @@
 2. 盘点仓库现状：确认 `question`/`answer` 两个包只有 `RoundViews.java`、`RoundClosure.java` 与两个 `package-info.java`，15 个接口全部"待实现"。
 3. 核对"地基"是否够用：`ClassroomWriter`（锁 + DB 时间）、`IdempotencyExecutor`（规范化哈希 + 同事务）、`EventAppender`（`last_seq+1` + `room_event` + `outbox`）、`RoomAccess`、`RoundClosure`、`RoundViews`、`RoundStatisticsProvider`、`RateLimitScenario.ANSWER_SUBMIT`、`ErrorCode` 全部已就位。
 4. 核对跨模块约束：C 的投影已固定 5 类事件的处理方式；A 的快照按最后一条 `ROUND_OPENED` 的序号找轮次，因此开题事件必须与轮次行同事务。
-5. 产出 4 份文件：`b-member-plan.md`、`b-task-board.csv`、`b-progress.md`、工作区根目录的分析报告 docx。
+5. 产出 4 份文件：`b-member-plan.md`、`b-member-task-board.csv`、`b-member-progress.md`、工作区根目录的分析报告 docx。
 6. 确认基底 docx 与 `repo/docs/spec/*.docx` SHA256 一致，不存在契约版本漂移。
 
 **未完成**：业务代码 0 行；未运行 `mvnw verify`（本机 JDK 25 与 enforcer `[17,18)` 冲突）。
