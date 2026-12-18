@@ -30,9 +30,9 @@ C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、
 
 - **本地基线校验（无 Docker、H2 + Mock 中间件）**：
   - `node tools/check-contract.mjs` 通过（47 个 HTTP 接口与交接表一致，`API-41` 已同步为 `已实现（MySQL验证）`）。
-  - `backend` 全量单元测试共 **187 项通过**（其中 `edu.classroom.realtime` 相关单测 142 项 + 登录限流回归 1 项，含 3301 条并发确认补齐、分发窗口内并发注册追齐、重复通知/空可见页/`4408` 续订恢复、RabbitMQ 4 兼容 durable 在线拓扑、15 类事件投影、限流降级、RTC 信令等；本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
-  - `frontend` 执行 `npm run api:check`、`npm run build` 与 `npm test`（39 项测试）全部通过。
+  - `backend` 全量单元测试共 **208 项通过**（其中 `edu.classroom.realtime` 相关单测 142 项 + 登录限流回归 1 项，含 3301 条并发确认补齐、分发窗口内并发注册追齐、重复通知/空可见页/`4408` 续订恢复、RabbitMQ 4 兼容 durable 在线拓扑、15 类事件投影、限流降级、RTC 信令等；本地使用 JDK 21 跳过 enforcer 插件，按 Java 17 目标字节码编译）。
+  - `frontend` 执行 `npm run api:check`、`npm run build` 与 `npm test` 全部通过（C 未变更 OpenAPI 与前端代码）。
 - **真实 MySQL 8 与双实例容器验收**：
-  - `backend/src/test/java/edu/classroom/integration/RealtimeMySqlIT.java` 已扩展至 **7 项真实 MySQL 8 集成测试**，覆盖 `OutboxRepository` 双实例并发领取与租约接管、`MissingEventReconciler` 唤醒、`API-41` 全部 15 类事件 JSON 投影与 `CURSOR_EXPIRED`（410）、**A+C 快照补齐对账（T09）** 以及 **A+C+G 回放清单/快照定位/事件分页联调**，并在专用 MySQL 8.0 实例上完成连续两轮重复运行隔离验证（7/7 通过）。
+  - 真实 MySQL 8 集成测试共 **9 项**（`RealtimeMySqlIT` 7 项 + `RealtimeSelfTestIT` 2 项），覆盖 `OutboxRepository` 双实例并发领取与租约接管、`MissingEventReconciler` 唤醒、`API-41` 全部 15 类事件 JSON 投影与 `CURSOR_EXPIRED`（410）、A+C 快照补齐对账（T09）、A+C+G 回放联调，以及 **C1/C2 固定事件序号自测**（空可见批次推进、重复通知不重复计数、`4408` 重读真实 `API-22` 快照续订、真实 B `RoundStatisticsProviderAdapter` 100ms 合并推送并与 `API-31` 对账），并在专用 MySQL 8.0 实例上完成连续两轮重复运行隔离验证（9/9 通过）。
   - 新增双实例实时冒烟脚本 `tools/smoke-realtime.mjs` 并接入 `.github/workflows/ci.yml` 的 `compose-smoke` 作业，在真实双容器 + RabbitMQ 4 + Redis 7.4 + MySQL 8.4 下验证握手拦截、跨实例 Outbox→WS 推送、跨实例 `presence.changed`（含多连接保护）、踢人 `4403`、A+C+G 回放链路与登出 `4401`。
-  - 完整测试清单与用例映射见 [C 模块验证记录](test-reports/c-member-verification.md)。
+  - 完整测试清单见 [C 模块验证记录](test-reports/c-member-verification.md)；固定事件序号表与交给 H 的消息中断/跨节点演练步骤见 [C 模块自测与演练步骤](test-reports/c-realtime-selftest-and-drill.md)。

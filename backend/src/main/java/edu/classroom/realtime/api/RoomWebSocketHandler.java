@@ -360,7 +360,9 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
             scheduler.schedule(() -> {
                 statisticsQueued.remove(room);
                 connections.values().stream().filter(peer -> room.equals(peer.roomId)
-                        && peer.context.user().userId().equals(peer.ownerId)).findFirst().ifPresent(peer -> execute(peer, () -> {
+                        && peer.context.user().userId().equals(peer.ownerId))
+                        .max(java.util.Comparator.comparingLong(peer -> peer.deliveredSeq))
+                        .ifPresent(peer -> execute(peer, () -> {
                     if (!room.equals(peer.roomId) || !authorized(peer)) { return; }
                     access.requireMember(UUID.fromString(room), peer.context.user(), false);
                     var provider = statistics.getIfAvailable();
@@ -537,7 +539,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         private volatile boolean closed;
         private volatile long lastHeartbeatAt;
         private String ownerId;
-        private long deliveredSeq;
+        private volatile long deliveredSeq;
         private long confirmedSeq;
         private volatile long membershipSinceSeq;
         private volatile long membershipScannedSeq;
