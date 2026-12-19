@@ -338,7 +338,7 @@ const mediaLabels: Record<string, string> = {
       <div v-if="isTeacher">
         <h3>举手队列</h3>
         <ol v-if="sortedHands.length" class="queue">
-          <li v-for="entry in sortedHands" :key="entry.handId">
+          <li v-for="entry in sortedHands" :key="entry.handId" :data-hand-id="entry.handId" :data-queue-seq="entry.queueSeq" :data-raised-at="entry.raisedAt">
             <span>{{ entry.displayName }}</span>
             <button type="button" class="secondary" :disabled="!canAct || !!call" @click="invite(entry.userId, entry.handId)">
               邀请连麦

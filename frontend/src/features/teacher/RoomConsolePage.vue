@@ -42,7 +42,7 @@ const copyState = ref<'idle' | 'copied' | 'failed'>('idle')
 let copyTimer: number | undefined
 
 const title = computed(() => room.value?.title ?? '课堂控制台')
-const {session,pushed,answerSeq,revision,painted,membersChanged,telemetryError} = useLiveRoom(roomId,store,interactionClosed)
+const {session,pushed,answerSeq,revision,membersChanged,telemetryError} = useLiveRoom(roomId,store,interactionClosed)
 const presenceSampleAt = computed(() => members.value[0]?.presenceObservedAt ?? null)
 const joinedStudents = computed(() => members.value.filter(member => member.membershipState === 'JOINED').map(member => member.user))
 
@@ -100,6 +100,7 @@ async function copyJoinCode() {
 
 <template>
   <WorkspaceShell :title="title">
+    <div ref="paintRoot">
     <div class="toolbar">
       <button class="secondary" @click="router.push('/teacher')">返回课堂列表</button>
       <div class="toolbar-right">
@@ -177,7 +178,7 @@ async function copyJoinCode() {
       </section>
 
       <TeachingPanel :room="room" :snapshot="snapshot" :signal-stats="pushed" :answer-seq="answerSeq"
-        :revision="revision" @refresh="store.load()" @painted="painted" />
+        :revision="revision" @refresh="store.load()" />
       <p v-if="telemetryError" class="muted">{{ telemetryError }}</p>
       <section class="panel">
         <div class="panel-head">
@@ -209,6 +210,7 @@ async function copyJoinCode() {
       />
 
     </template>
+    </div>
   </WorkspaceShell>
 </template>
 

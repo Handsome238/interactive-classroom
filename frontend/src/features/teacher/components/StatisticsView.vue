@@ -6,7 +6,6 @@ import { teacherFailureText } from '../api/errors'
 import { formatDateTime } from '../state/labels'
 
 const props = defineProps<{round:Round,snapshot:Snapshot|null,pushed?:Statistics,answerSeq:string,visible:boolean}>()
-const emit = defineEmits<{painted:[seq:string]}>()
 const stats = ref<Statistics>()
 const error = ref('')
 const detailsError = ref('')
@@ -62,9 +61,6 @@ watch(() => props.snapshot, s => {
 watch(() => props.pushed, accept, {immediate:true})
 watch(minimum,schedule,{immediate:true})
 watch(() => props.round.state, () => { void refresh(); if (expanded.value) void details() })
-watch([stats, () => props.visible], () => {
-  if (props.visible && stats.value && props.snapshot?.activeRound?.roundId === roundId) emit('painted',stats.value.throughSeq)
-}, {flush:'post',immediate:true})
 onBeforeUnmount(() => { disposed=true; window.clearTimeout(timer) })
 
 async function details(after?:string) {
@@ -83,7 +79,7 @@ function option(id:string) { return props.round.options.find(o=>o.optionId===id)
 </script>
 
 <template>
-  <div v-if="stats">
+  <div v-if="stats" :data-stat-round="roundId" :data-through="stats.throughSeq" :data-submitted="stats.submittedCount">
     <div class="metrics">
       <article>提交人数 / 可作答人数<strong>{{ stats.submittedCount }} / {{ stats.eligibleCount }}</strong></article>
       <article>参与率<strong>{{ percent(stats.participationRate) }}</strong></article>

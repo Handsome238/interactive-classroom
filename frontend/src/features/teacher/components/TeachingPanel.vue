@@ -8,7 +8,7 @@ import QuestionBank from './QuestionBank.vue'
 import StatisticsView from './StatisticsView.vue'
 
 const props = defineProps<{room:api.Room, snapshot:api.Snapshot|null, signalStats?:api.Statistics, answerSeq:string, revision:number}>()
-const emit = defineEmits<{refresh:[], painted:[seq:string]}>()
+const emit = defineEmits<{refresh:[]}>()
 const id = props.room.roomId
 const tab = ref('轮次与统计')
 const tabs = ['轮次与统计','知识点与题库','诊断与二测','监控看板']
@@ -188,7 +188,7 @@ function compare(roundId:string) {
           {{ labels[current.state] }}
         </button>
         <StatisticsView v-if="current.state!=='DRAFT'" :key="current.roundId" :round="current"
-          :snapshot="snapshot" :pushed="signalStats" :answer-seq="answerSeq" :visible="tab===tabs[0]" @painted="emit('painted',$event)" />
+          :snapshot="snapshot" :pushed="signalStats" :answer-seq="answerSeq" :visible="tab===tabs[0]" />
         <button v-if="current.sourceRoundId && current.state==='REVEALED'" :disabled="busy" @click="compare(current.roundId)">比较两次测验</button>
         <article v-if="comparison">
           <strong>共同作答 {{ comparison.matchedCount }} 人 · {{ percent(comparison.beforeRate) }} → {{ percent(comparison.afterRate) }}</strong>

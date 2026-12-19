@@ -1,9 +1,10 @@
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, onMounted, useTemplateRef, ref, shallowRef, watch } from 'vue'
 import { createRoomSession } from '../../../shared/realtime/room-session'
 import { serverNow } from '../../../shared/api/server-clock'
 import { readSnapshot, reportTelemetry, type Statistics, type TelemetryInput } from '../api/requests'
 import { teacherFailureText } from '../api/errors'
 import type { RoomConsoleStore } from './room-console'
+import { observePaints } from './paints'
 import { newer, write } from './teaching'
 
 export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:number)=>void) {
@@ -16,7 +17,10 @@ export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:numb
   const pushed = shallowRef<Statistics>()
   const answerSeq = ref('0')
   const telemetryError = ref('')
-  let pending:{id:string, time:number, seq:string}|undefined
+  const paintRoot = useTemplateRef<HTMLElement>('paintRoot')
+  let stopPaints: (()=>void) | undefined
+  // 仅用于低频 API-47 看板抽样，完整绘制记录由控制器按覆盖序号关联。
+  let pending: {id:string,time:number,seq:string,roundId:string}|undefined
 
   function sample(kind:TelemetryInput['kind'], correlationId:string, start:number) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -33,12 +37,17 @@ export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:numb
     }))
   }
 
-  function painted(seq:string) {
-    if (pending && BigInt(seq)>=BigInt(pending.seq)) {
-      sample('ANSWER_RENDER',pending.id,pending.time)
-      pending = undefined
-    }
-  }
+  onMounted(() => {
+    if (!paintRoot.value) return
+    stopPaints = observePaints(paintRoot.value, id, () => store.snapshot.value?.activeRound?.roundId, frame => {
+      // 看板仅抽样。控制器的逐条回执匹配独立于此限流。
+      if (frame.kind === 'HAND_RENDER') sample(frame.kind,frame.handId,Date.parse(frame.raisedAt))
+      else if (pending?.roundId === frame.roundId && BigInt(frame.throughSeq)>=BigInt(pending.seq)) {
+        sample(frame.kind,pending.id,pending.time)
+        pending = undefined
+      }
+    })
+  })
 
   function reload() {
     if (refreshTimer!==undefined) return
@@ -83,10 +92,11 @@ export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:numb
   session.onEvents(events => {
     for (const e of events) {
       if (e.type.startsWith('ROOM_') || e.type.startsWith('ROUND_')) reload()
-      if (e.type==='HAND_RAISED') sample('HAND_RENDER',e.eventId,Date.parse(e.occurredAt))
       if (e.type==='ANSWER_ACCEPTED') {
+        const answer = e.payload.answer as {roundId:string}
+        if (answer?.roundId !== store.snapshot.value?.activeRound?.roundId) continue
         answerSeq.value = e.roomSeq
-        pending = {id:e.eventId,time:Date.parse(e.occurredAt),seq:e.roomSeq}
+        pending = {id:e.eventId,time:Date.parse(e.occurredAt),seq:e.roomSeq,roundId:answer.roundId}
       }
     }
   })
@@ -103,9 +113,10 @@ export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:numb
   })
   onBeforeUnmount(()=>{
     disposed=true
+    stopPaints?.()
     session.disconnect()
     window.clearTimeout(refreshTimer)
     window.clearTimeout(presenceTimer)
   })
-  return {session, pushed, answerSeq, revision, painted, membersChanged, telemetryError}
+  return {session, pushed, answerSeq, revision, membersChanged, telemetryError}
 }
