@@ -1,8 +1,59 @@
 # E 教师端交接与验收报告
 
-**2026-12-17 · main 基线 fa3fb6d · E 教师端交接版**
+## 2026-12-19 · E1 / E2 本轮交接
 
-**结论：教师端可以交接，整堂课验收尚未通过。** 真实课堂已验证建课、成员管理、语音直连与文字、断线恢复、诊断空态、看板、结课及回放。B 的题库和轮次接口仍返回 HTTP 404，未能用真实学生答案验收统计、诊断和二次测验。当前结果不能用于宣称 200 人性能达标。
+[12 月 18 日任务清单](reviews/2026-12-18-team-priorities.md#e-教师端) · 联调后端 `37c8652` · 绘制确认 `da6ba6c` · 浏览器用例 `d2711b1`
+
+**E1 教师页自测通过，E2 已提供逐帧确认与回执匹配工具。B3/C2 仍需复测。** 题库和轮次接口已可用。逆序发布时服务端推送了上一题的统计，教师端过滤后通过 API-31 显示当前题。该结果只覆盖教师端，不能据此签收四处统计一致或正式性能达标。
+
+### 给 A、B、C 的复现记录
+
+使用本机单实例 Spring Boot、独立 MySQL 8.0、Chrome 和 Playwright。沿用下文第 4 节的临时环境，保留补偿巡检，未启动 RabbitMQ 和 Redis。课堂 `c3c3b2ac-142f-4f35-9ce5-6e0dbbfec6e8`。先建甲再建乙，发布乙并截止，再发布甲。唯一有资格的学生在甲提交正确答案。回执 `8bf31af0-9bf8-47ad-874e-501810d95e5a`，roomSeq 为 18，公布前学生 isCorrect 为空。
+
+| 观测位置 | 预期甲题 1 人、序号至少 18 | 结论 |
+|---|---|---|
+| API-22 快照、API-31 统计 | 甲 `97890765-38cc-4bbb-9e23-55057a81d2e0`，1 人，参与率与正确率均 100% | 通过 |
+| 原始 stats.updated | 乙 `50a3e41d-13a9-4610-b1c4-f67959bd330c`，序号 15、17、18 都是 0 人 | **B3/C2 待修复或复核** |
+| 教师实际页面 | 甲显示 1/1、正确率 100%，明细正确。再注入覆盖序号更大的乙题旧推送，页面仍为甲题 1 人 | E1 通过 |
+
+[浏览器脚本](../tools/smoke-teacher.mjs) 还验证了 25 人名单、翻页前点名第 25 人、重连、举手、虚拟音频直连、文字和回放。账号切换的第二个教师、离线通知及合并帧用模拟数据，未计入真实课堂结果。单独向请求助手注入题库和轮次 404 均触发断言失败。脚本会单列 B3/C2 警告，A 需查看原始推送，并在修复后重新核对四处结果。
+
+### 给 H 的绘制确认协议
+
+在教师页导航前调用 [trackTeacherPaints](../tools/teacher-paints.mjs)。页面在动画帧读取当前有布局的统计区和举手队列，下一帧通过 window 的 `classroom:teacher-painted` 事件发送 detail。该方式以浏览器渲染机会近似绘制完成，不能测量物理屏幕出光。保持教师页前台，打开当前轮次的统计页。后台、隐藏区域和旧轮次不计入。
+
+本轮两条真实消息如下。frameAt 是浏览器帧时钟，仅用于定位画面。
+
+```json
+[
+  {"roomId":"c3c3b2ac-142f-4f35-9ce5-6e0dbbfec6e8","kind":"ANSWER_RENDER","roundId":"97890765-38cc-4bbb-9e23-55057a81d2e0","throughSeq":"18","submittedCount":1,"frameAt":25972.2},
+  {"roomId":"c3c3b2ac-142f-4f35-9ce5-6e0dbbfec6e8","kind":"HAND_RENDER","handId":"430684cb-8a08-46e6-ac8c-54b2b9eb8f5a","queueSeq":"3","raisedAt":"2026-12-19T13:40:55.931Z","frameAt":3788.06}
+]
+```
+
+```js
+import { trackTeacherPaints } from './teacher-paints.mjs'
+const lookup = await trackTeacherPaints(teacherPage) // 在 goto 前安装
+// 预先准备登录态、CSRF 和请求体，每份请求各保存自己的起点
+const startedAt = performance.now()
+const receipt = await submit() // 返回 API-29 或 API-33 的 data
+// 待控制器收齐绘制确认后逐条查询，允许 HTTP 回执晚于画面
+const result = lookup(roomId, receipt, startedAt)
+```
+
+- 作答按 roomId、roundId 取首次 throughSeq ≥ roomSeq 的帧，序号以 BigInt 比较。举手按 roomId、handId、queueSeq 精确匹配。模拟三份回执 19、20、21 均首次匹配 throughSeq 21，控制器 receivedAt 同为 27297.212 ms。
+- durationMs 由同一 Node 控制器的 receivedAt 减发起时刻。未命中时返回 undefined，等到超时再记为缺失，不能填 0。重复与无效请求由 H 单列。API-47 看板限频抽样不参与正式计时。
+- 此次单机单样本作答 1936.03 ms，举手 1106.90 ms，均高于目标数值。当前环境依赖补偿巡检，未执行 200 人 × 100 轮负载，不能计算正式 P99。H 应在完整部署下另测。
+
+### 本轮复跑
+
+在 frontend 执行 `npm run build` 和 `npm test`，构建通过，18 个文件 91 项通过。在根目录执行 `node --test tools/teacher-paints.test.mjs`，2 项通过。按下方第 4 节配置独立环境，运行 `node tools/smoke-teacher.mjs`。脚本会写入演示数据，需使用专用测试库。
+
+---
+
+## 历史记录 · 2026-12-17 · fa3fb6d
+
+以下接口缺失与测试结论只对应当时版本。最新状态见上方 E1/E2 记录。
 
 依据为 [项目计划书](spec/project-plan.docx)、[接口报告](spec/interface-spec.docx)、[OpenAPI](spec/openapi.json)、[接口交付清单](module-handoffs.md) 和 [团队验收清单](reviews/2026-12-14-team-priorities.md#L43)。本报告更新 [E 早期验证记录](test-reports/e-member-step2.md) 中的功能进度，不修改后端接口交付状态。
 
