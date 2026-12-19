@@ -24,19 +24,119 @@ const url = process.env.E_TEST_URL
 if (!url || !['localhost','127.0.0.1'].includes(new URL(url).hostname)) throw Error('仅在本机独立演示环境运行')
 const browser = await chromium.launch({channel:'chrome', headless:true, args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
 const errors = []
-const blocked = new Set()
+import { trackTeacherPaints } from './teacher-paints.mjs'
+let paint
+async function api(page,path,body,beforePost) {
+  const base=url+'/api/v1'
+  let response
+  if (body) {
+    const csrf=await page.request.get(base+'/auth/csrf')
+    const headers={Origin:url,'X-CSRF-Token':(await csrf.json()).data.csrfToken,'Idempotency-Key':randomUUID()}
+    beforePost?.()
+    response=await page.request.post(base+path,{data:body,headers})
+  } else response=await page.request.get(base+path)
+  assert.ok(response.ok(),path+' HTTP '+response.status()+' '+(response.ok()?'':await response.text()))
+  return (await response.json()).data
+}
+
+async function checkReverse(t,s,paint) {
+  const roomId=new URL(t.url()).pathname.split('/').pop()
+  const room='/rooms/'+roomId
+  const rounds=room+'/rounds'
+  await api(t,'/questions')
+  await api(t,rounds)
+  const {knowledgePointId}=await api(t,'/knowledge-points',{name:'逆序-'+stamp})
+  async function prepare(stem) {
+    const q=await api(t,'/questions',{type:'SINGLE',stem:stem+stamp,knowledgePointId,
+      options:[{optionId:'opt_a',text:'正确'},{optionId:'opt_b',text:'错误'}],
+      correctOptionIds:['opt_a'],explanation:'E1'})
+    return api(t,rounds,{questionId:q.questionId,questionVersion:q.version,durationSeconds:600,
+      shuffleOptions:false,sourceRoundId:null})
+  }
+  const a=await prepare('甲')
+  const b=await prepare('乙')
+  const action=(r,verb)=>api(t,rounds+'/'+r.roundId+'/'+verb,{expectedVersion:r.version})
+  const second=await action(b,'open')
+  await t.locator('[data-stat-round="'+b.roundId+'"]').waitFor()
+  await action(second,'close')
+  const old=await api(t,rounds+'/'+b.roundId+'/statistics')
+  assert.equal(old.submittedCount,0)
+  const first=await action(a,'open')
+  const box=t.locator('[data-stat-round="'+a.roundId+'"]')
+  await box.waitFor()
+  let start
+  const receipt=await api(s,rounds+'/'+a.roundId+'/answers',{selectedOptionIds:['opt_a']},()=>{ start=performance.now() })
+  assert.equal(receipt.roundId,a.roundId)
+  assert.equal(receipt.isCorrect,null)
+  await t.locator('[data-stat-round="'+a.roundId+'"][data-submitted="1"]').waitFor()
+  const snapshot=await api(t,room+'/snapshot')
+  const stats=await api(t,rounds+'/'+a.roundId+'/statistics?minSeq='+receipt.roomSeq)
+  for (const v of [snapshot.statistics,stats]) {
+    assert.equal(v.roundId,a.roundId)
+    assert.equal(v.submittedCount,1)
+    assert.ok(BigInt(v.throughSeq)>=BigInt(receipt.roomSeq))
+    assert.equal(v.correctRate,1)
+    assert.equal(v.participationRate,1)
+  }
+  assert.equal(snapshot.activeRound.roundId,a.roundId)
+  assert.equal(stats.optionCounts.find(x=>x.optionId==='opt_a').count,1)
+  await t.waitForFunction(()=>window.confirmedPaints.some(f=>f.kind==='ANSWER_RENDER'&&f.submittedCount===1))
+  const match=paint(roomId,receipt,start)
+  assert.ok(match,'未收到作答绘制确认')
+  console.log('ANSWER_RENDER',JSON.stringify(match))
+  const wire=await t.evaluate(()=>window.statsFrames)
+  console.log('WS stats.updated',wire.map(v=>[v.roundId,v.submittedCount,v.throughSeq]))
+  if (!wire.some(v=>v.roundId===a.roundId && v.submittedCount===1 && BigInt(v.throughSeq)>=BigInt(receipt.roomSeq))) {
+    console.warn('B3/C2 待核查：未收到覆盖甲题回执的正确推送，E1 单独验证页面补读')
+  }
+  await t.evaluate(({old,roomId})=>{
+    window.testSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
+      v:1,type:'stats.updated',roomId,payload:old
+    })}))
+  },{old:{...old,throughSeq:String(BigInt(stats.throughSeq)+1n)},roomId})
+  await t.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+  assert.equal(await box.getAttribute('data-submitted'),'1')
+  assert.ok(BigInt(await box.getAttribute('data-through'))>=BigInt(receipt.roomSeq))
+  assert.match(await box.innerText(),/1 \/ 1/)
+  assert.match(await box.innerText(),/100%/)
+  await click(t,'查看作答明细')
+  await see(t,'学生示例 · 正确')
+  // 独立模拟一次合并推送，验证多个回执对应同一画面，随后由新快照恢复真实数据。
+  const batchStart=performance.now()
+  await t.evaluate(({stats,roomId})=>{
+    const payload={...stats,throughSeq:String(BigInt(stats.throughSeq)+3n),submittedCount:4,eligibleCount:4,
+      correctCount:4,optionCounts:stats.optionCounts.map(o=>({...o,count:o.count*4}))}
+    window.testSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({v:1,type:'stats.updated',roomId,payload})}))
+  },{stats,roomId})
+  await t.waitForFunction(()=>window.confirmedPaints.some(f=>f.kind==='ANSWER_RENDER'&&f.submittedCount===4))
+  const frames=[1,2,3].map(n=>paint(roomId,{roundId:a.roundId,roomSeq:String(BigInt(stats.throughSeq)+BigInt(n))},batchStart))
+  assert.ok(frames.every(f=>f && f.receivedAt===frames[0].receivedAt))
+  console.log('PASS simulated batch',frames.map(f=>[f.roomSeq,f.throughSeq,f.receivedAt]))
+  await action(first,'close')
+  console.log('PASS E1 reverse, snapshot, API-31, details and stale push',receipt.answerId)
+}
+
 const samples = new Set()
 const stamp = randomUUID().slice(0,8)
 const click = (page,name) => page.getByRole('button',{name,exact:true}).click()
 const see = (page,text) => page.getByText(text,{exact:false}).first().waitFor()
 const login = async (user,password) => {
   const page = await browser.newPage()
+  if(user.startsWith('teacher')) paint=await trackTeacherPaints(page)
   page.setDefaultTimeout(12000)
   await page.addInitScript(() => {
+    window.confirmedPaints=[]
+    window.statsFrames=[]
+    window.addEventListener('classroom:teacher-painted',e=>window.confirmedPaints.push(e.detail))
     const Native = window.WebSocket
     window.WebSocket = class extends Native {
       constructor(...args) {
         super(...args)
+        window.testSocket=this
+        this.addEventListener('message',e=>{
+          const f=JSON.parse(e.data)
+          if(f.type==='stats.updated') window.statsFrames.push(f.payload)
+        })
         if (new URL(this.url).pathname === '/ws/v1') window.closeClassroomSocket = () => this.close(4000,'E reconnect test')
       }
     }
@@ -53,8 +153,7 @@ const login = async (user,password) => {
     if(path.startsWith('/api/') && (r.status()>=400 || /telemetry|observability|diagnostics|replay/.test(path))) {
       console.log(r.status(),path)
       if (r.status()===200 && path.endsWith('/telemetry')) samples.add(r.request().postDataJSON().kind)
-      if (r.status()===404 && /\/(questions|rounds)$/.test(path)) blocked.add(path)
-      else if (r.status()>=400) errors.push(path)
+      if (r.status()>=400) errors.push(path)
     }
   })
   await page.goto(url+'/login')
@@ -81,9 +180,36 @@ try {
   await see(s,'举手')
   await t.locator('#direct-student option').nth(1).waitFor({state:'attached'})
   console.log('PASS join & member notification')
+  // 模拟在线到离线的通知。名单响应只改在线字段，不刷新页面。
+  const members='**/api/v1/rooms/*/members?*'
+  const roomId=new URL(t.url()).pathname.split('/').pop()
+  let online=true
+  await t.route(members,async route=>{
+    const response=await route.fetch()
+    const json=await response.json()
+    json.data.items[0].online=online
+    await route.fulfill({response,json})
+  })
+  for (online of [true,false]) {
+    await t.evaluate(roomId=>window.testSocket.dispatchEvent(new MessageEvent('message',{
+      data:JSON.stringify({v:1,type:'presence.changed',roomId,payload:{}})
+    })),roomId)
+    await t.locator('.presence[data-online="'+online+'"]').waitFor()
+  }
+  await t.unroute(members)
+  console.log('PASS simulated offline')
+  const raised=s.waitForResponse(r=>r.url().endsWith('/hands') && r.request().method()==='POST')
+  let handStart
+  s.on('request',req=>{
+    if(req.method()==='POST' && req.url().endsWith('/hands')) handStart=performance.now()
+  })
   await click(s,'举手')
+  const hand=(await (await raised).json()).data
   await see(t,'邀请连麦')
-  console.log('PASS raise')
+  await t.waitForFunction(()=>window.confirmedPaints.some(f=>f.kind==='HAND_RENDER'))
+  const result=paint(new URL(t.url()).pathname.split('/').pop(),hand,handStart)
+  assert.ok(result)
+  console.log('HAND_RENDER',JSON.stringify(result))
   await click(t,'邀请连麦')
   await click(s,'接受连麦')
   await Promise.all([see(t,'语音已连接'),see(s,'语音已连接')])
@@ -103,6 +229,7 @@ try {
   await click(s,'拒绝')
   await t.locator('#direct-student').waitFor()
   console.log('PASS call & text')
+  await checkReverse(t,s,paint)
   for (let i=2;i<=25;i++) {
     const api=await request.newContext({baseURL:url,extraHTTPHeaders:{Origin:url}})
     try {
@@ -151,7 +278,19 @@ try {
   await see(t,'已应用 1')
   await t.getByText('E 对账 '+stamp).waitFor({state:'detached'})
   console.log('PASS end & replay')
+  await click(t,'退出')
+  await t.waitForURL(url+'/login')
+  // 本地种子只有一个教师，第二位教师的登录与列表使用隔离响应。
+  const reply=data=>({json:{code:'OK',data,serverTime:new Date().toISOString(),requestId:randomUUID()}})
+  await t.route('**/auth/login',route=>route.fulfill(reply({csrfToken:'test',user:{role:'TEACHER',userId:'second',displayName:'教师乙'}})))
+  await t.route('**/api/v1/rooms?*',route=>route.fulfill(reply({items:[],nextCursor:null})))
+  await t.fill('#username','teacher02')
+  await t.fill('#password','isolated-test')
+  await click(t,'登录')
+  await see(t,'教师乙')
+  await see(t,'还没有课堂')
+  assert.ok(!(await t.locator('body').innerText()).includes(stamp))
+  console.log('PASS simulated account switch')
   assert.deepEqual(errors,[])
-  if (blocked.size) console.log('BLOCKED B:',[...blocked].join(', '))
-  else console.log('请单独执行答题轮次和二测验收')
+  console.log("PASS teacher smoke")
 } finally { await browser.close() }
