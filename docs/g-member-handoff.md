@@ -142,14 +142,14 @@ app:
 ## 本地验证
 
 - 单元测试：`DiagnosisRulesTest`（11 项，含默认阈值与配置阈值）、`DiagnosisPropertiesTest`（3 项）、`RetestCalculatorTest`（6 项）、`RoomStateApplierTest`（6 项）。
-- 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT` 共 19 项；另加 `DiagnosisConfigurationIT`（用 `app.diagnosis.*` 覆盖验证配置真正驱动诊断）与 `ReplaySampleIT`（固定课堂的序号对照与可手算二测数据）。
+- 真实 MySQL 集成测试：`KnowledgePointIT`、`DiagnosticsIT`、`RetestComparisonIT`、`ReplayIT`、`DiagnosisConfigurationIT`、`ReplaySampleIT`、`ReplayRealClassroomIT` 共 26 项（2026-12-23 在最新 main 上重跑通过）。
 - 回放样例的序号表、每个检查点的预期与二测手算过程见 [回放样例](test-reports/g-replay-sample.md)。
 - 前端：2026-12-17 在最新 main 上新增回放播放控制相关测试，`npm test`（17 个文件、82 项）、`npm run typecheck` 与 `npm run build` 全部通过；G 未改动 OpenAPI。
 - 命令、环境与逐条结果见 [G 模块验证记录](test-reports/g-member-verification.md)。
 
 ## 已知边界
 
-1. B 的题库/轮次/答案 HTTP 接口尚未实现（2026-12-14 清单：47 项中 32 项有入口，剩余 15 项归 B）；D 的举手与通话已接入。G 的诊断、比较与回放直接读契约表与真实事件，B 接线后不需要改 G 的代码；测试夹具 `ReplayFixtures` 只用于测试，不注册替代接口。
+1. B 的 15 项题库/轮次/作答接口与 D 的举手/通话接口已合入 main；G 已用真实 HTTP 接口复验回放与诊断（`ReplayRealClassroomIT`）。G 的诊断、比较与回放直接读契约表与真实事件，测试夹具 `ReplayFixtures` 只用于固定样例，不注册替代接口；后续改动事件 payload 时仍需保持下方接入点列出的字段形状。
 2. 事件保留窗口清理尚未实现，因此 `firstSeq` 目前通常是 1，`CURSOR_EXPIRED` 只在事件被裁剪后才会出现；清理作业需要先生成覆盖清理边界的快照。
 3. 回放不重现媒体、心跳与统计推送（符合契约），页面重放的是题目、作答、队列、通话状态与文字。
 4. 快照是完整状态而不是增量，单课堂事件数很大时行体积会增长；当前演示规模（200 人、十余轮）可直接使用。

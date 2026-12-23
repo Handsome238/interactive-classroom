@@ -139,6 +139,53 @@ class DiagnosticsIT extends ClassroomIntegrationSupport {
             .andExpect(status().isForbidden());
     }
 
+    @Test
+    void unansweredStudentsAreNotCountedAsWrong() throws Exception {
+        String roomId = startedRoom();
+        var students = students(roomId, 6);
+        String point = fixtures.knowledgePoint(teacher.userId(), "未作答");
+        String question = fixtures.question(teacher.userId(), point, "未作答不计错", "2026-01-01 00:00:01");
+        String round = fixtures.round(roomId, question, ids(students), null);
+        fixtures.open(roomId, round);
+        // 6 人获得资格，5 人作答（4 人正确），第 6 人未作答；分母只算有效作答的 5 份。
+        fixtures.answer(roomId, round, students.get(0).userId(), List.of("a"), true);
+        fixtures.answer(roomId, round, students.get(1).userId(), List.of("a"), true);
+        fixtures.answer(roomId, round, students.get(2).userId(), List.of("a"), true);
+        fixtures.answer(roomId, round, students.get(3).userId(), List.of("a"), true);
+        fixtures.answer(roomId, round, students.get(4).userId(), List.of("b"), false);
+        fixtures.close(roomId, round);
+        fixtures.reveal(roomId, round);
+
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/diagnostics").with(as(teacher)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.items[0].responseCount").value(5))
+            .andExpect(jsonPath("$.data.items[0].correctCount").value(4))
+            .andExpect(jsonPath("$.data.items[0].correctRate").value(0.8))
+            .andExpect(jsonPath("$.data.items[0].participantCount").value(5))
+            .andExpect(jsonPath("$.data.items[0].status").value("STABLE"));
+    }
+
+    @Test
+    void emptyDenominatorReturnsNullCorrectRate() throws Exception {
+        String roomId = startedRoom();
+        var students = students(roomId, 3);
+        String point = fixtures.knowledgePoint(teacher.userId(), "空分母");
+        String question = fixtures.question(teacher.userId(), point, "无人作答", "2026-01-01 00:00:01");
+        String round = fixtures.round(roomId, question, ids(students), null);
+        fixtures.open(roomId, round);
+        fixtures.close(roomId, round);
+        fixtures.reveal(roomId, round);
+
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/diagnostics").with(as(teacher)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.items.length()").value(1))
+            .andExpect(jsonPath("$.data.items[0].responseCount").value(0))
+            .andExpect(jsonPath("$.data.items[0].correctCount").value(0))
+            .andExpect(jsonPath("$.data.items[0].correctRate").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.data.items[0].participantCount").value(0))
+            .andExpect(jsonPath("$.data.items[0].status").value("INSUFFICIENT"));
+    }
+
     private String startedRoom() throws Exception {
         String roomId = createRoom(200).get("roomId").asText();
         write(HttpMethod.POST, "/rooms/" + roomId + "/start", teacher, Map.of("expectedVersion", 1), UUID.randomUUID())

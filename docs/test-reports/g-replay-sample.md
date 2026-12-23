@@ -1,12 +1,13 @@
 # 回放样例（固定数据）
 
-按 2026-12-14 联调清单中 G 的 P1“给 E、F 一份可复查的回放样例”，本样例用固定数据给出：
+按 2026-12-14 联调清单中 G 的 P1“给 E、F 一份可复查的回放样例”、以及 2026-12-18 清单 G1（师生回放对照）/G2（二测配对与诊断边界），本样例给出：
 
 - 一组带序号的事件，覆盖开题、提交、举手、点名、文字、公布前、公布后；
 - 每个检查点分别用“从序号 0 重放”和“从最近快照补齐”两条路径重建，结果一致；
-- 一组可手算的二次测验配对数据。
+- 一组可手算的二次测验配对数据；
+- 真实接口（B 题库/轮次/作答、D 举手/点名/文字）跑通后的同一组预期值。
 
-B 的题库/轮次/作答接口尚未接通，所以样例由测试夹具按契约写真实表、并用公共 `EventAppender` 追加真实事件生成；B 接通后再用真实课堂复跑同样的核对。
+样例的主体由测试夹具按契约写真实表、并用公共 `EventAppender` 追加真实事件生成；B/D 已接通后，另用真实 HTTP 接口走了一遍完整课堂（见“真实课堂复验”）。
 
 ## 复现方式
 
@@ -75,6 +76,25 @@ E/F 的页面对齐建议：在回放页定位到 **5**（看队列）、**6**�
 - 接口实测：`matchedCount=3`、`beforeRate≈0.6667`、`afterRate=1.0`、`changePercentagePoints=33.3`，解释文本包含“3名学生两次均作答”。
 
 对应测试：`ReplaySampleIT.retestPairingIsHandCheckable`；诊断与普通二测用例见 `DiagnosticsIT`、`RetestComparisonIT`。
+
+## 真实课堂复验（B/D 已接通）
+
+2026-12-18 清单 G1/G2 的自测另用真实 HTTP 走了一遍完整课堂，对应测试 `backend/src/test/java/edu/classroom/integration/ReplayRealClassroomIT.java`：
+
+- 知识点用 G 的 API-06；题目、轮次、作答用 B 的 API-08/23/26/29/27/28；举手、点名、接受、文字用 D 的 API-33/36/38/40。
+- 开题时 5 名学生，开题后第 6 人通过 API-18 加入。
+- 原轮次 5 人作答、3 人正确（60%）；二测用同知识点新题，6 人作答，原 5 人中 4 人正确、第 6 人正确（5/6）。
+- 检查点沿用固定样例的七类；分别从序号 0 与最近快照补齐，教师、s1、s4 三个视角逐字段一致；公布前学生看不到标准答案。
+- API-45 预期：`matchedCount=5`、`beforeRate=0.6`、`afterRate=0.8`、`changePercentagePoints=20`。共同作答名单为 s1～s5；s6 只有二测答案，不进入配对。
+- API-44 预期：`roundCount=2`、`responseCount=11`、`correctCount=8`、`correctRate≈0.7273`、`participantCount=6`、`status=CONSOLIDATE`。
+- 已用真实 HTTP 跑通；B 的 `tools/smoke-answers.mjs` 也按同一组数字（配对 5 人、60%→80%、诊断 11/8）在真实课堂核对通过。
+
+## 清单项对应
+
+| 清单 | 交付/证据 |
+|---|---|
+| G1 师生回放对照 | 本文“课堂与事件序号”“检查点与预期”两张表；`ReplaySampleIT`（固定样例）；`ReplayRealClassroomIT`（真实接口） |
+| G2 诊断边界 | `DiagnosisRulesTest` 保留 0/4/5 份与 59/60/79/80%；`DiagnosticsIT` 验证未作答不算错、空分母返回 `null` 与 `INSUFFICIENT`；本文手算表与 `RetestComparisonIT`/`ReplayRealClassroomIT` 给出共同作答名单、正确率和百分点 |
 
 ## 边界
 
