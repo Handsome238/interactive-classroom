@@ -3,6 +3,7 @@ import { computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import WorkspaceShell from '../../shared/components/WorkspaceShell.vue'
 import { currentUser } from '../../shared/session'
+import TeacherReplayRound from '../teacher/components/TeacherReplayRound.vue'
 import RoundCard from '../student/components/RoundCard.vue'
 import ReplayControls from './ReplayControls.vue'
 import { waitingQueue } from './replay-state'
@@ -49,11 +50,13 @@ onMounted(() => {
     <template v-else-if="manifest">
       <ReplayControls :view="view" :player="player" />
 
-      <p v-if="currentUser?.role === 'TEACHER' && state.activeRound && state.submittedCount != null">
-        此刻已作答 {{ state.submittedCount }} / {{ state.activeRound.eligibleCount }} 人
-      </p>
+      <TeacherReplayRound
+        v-if="currentUser?.role === 'TEACHER' && state.activeRound"
+        :round="state.activeRound"
+        :stats="state.teacherStats"
+      />
       <RoundCard
-        v-if="state.activeRound"
+        v-else-if="state.activeRound"
         :round="state.activeRound"
         :selected="selected"
         :remaining="null"

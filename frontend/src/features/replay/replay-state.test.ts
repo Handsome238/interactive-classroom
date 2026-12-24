@@ -104,10 +104,41 @@ describe('replay state', () => {
 
 it('教师从历史快照继续回放时累计作答数，下一轮重新计数', () => {
   const start = replayFromSnapshot({
-    room:{ownerId:'teacher'}, activeRound:round('r1'), statistics:{submittedCount:1}
+    room:{ownerId:'teacher'}, activeRound:round('r1'), throughSeq:'8',statistics:{submittedCount:1}
   } as never)
   const next = applyReplayEvents(start, [event('ANSWER_ACCEPTED',{userId:'student',answer},'9')], 'teacher')
-  expect(next.submittedCount).toBe(2)
+  expect(next.teacherStats?.submittedCount).toBe(2)
   expect(next.myAnswer).toBeNull()
-  expect(applyReplayEvents(next,[event('ROUND_OPENED',{round:round('r2')},'10')],'teacher').submittedCount).toBe(0)
+  expect(applyReplayEvents(next,[event('ROUND_OPENED',{round:round('r2')},'10')],'teacher').teacherStats?.submittedCount).toBe(0)
+})
+
+it('教师逆序开题后从头重放与快照补齐一致，重复批次和旧轮次不会重复计数', () => {
+  const room = {ownerId:'t'}
+  const first = round('r1')
+  first.solution = {correctOptionIds:['opt_a'],explanation:'解答'}
+  const opening = [
+    event('ROOM_STARTED',{room},'1'),
+    event('ROUND_CREATED',{round:first},'2'),
+    event('ROUND_CREATED',{round:round('r2')},'3'),
+    event('ROUND_OPENED',{round:round('r2')},'4'),
+    event('ROUND_OPENED',{round:first},'5'),
+    event('ANSWER_ACCEPTED',{answer:{...answer,isCorrect:true}},'6'),
+  ]
+  const head = applyReplayEvents(emptyReplayState(), opening, 't')
+  const checkpoint = replayFromSnapshot({
+    room, activeRound:first, throughSeq:'6', statistics:head.teacherStats,
+  } as never)
+  const more = [
+    event('ANSWER_ACCEPTED',{answer:{...answer,selectedOptionIds:['opt_b'],isCorrect:false}},'7'),
+    event('ANSWER_ACCEPTED',{answer:{...answer,roundId:'r2',isCorrect:true}},'8'),
+    event('ROUND_CLOSED',{roundId:'r1',version:3},'9'),
+  ]
+  const full = applyReplayEvents(emptyReplayState(), [...opening,...more], 't')
+  const resumed = applyReplayEvents(checkpoint, [...more,...more], 't')
+  expect(resumed.teacherStats).toEqual(full.teacherStats)
+  expect(head.teacherStats?.submittedCount).toBe(1)
+  expect(full.teacherStats).toMatchObject({submittedCount:2,correctCount:1,
+    optionCounts:[{optionId:'opt_a',count:1},{optionId:'opt_b',count:1}]})
+  expect(full.activeRound?.solution).toEqual(first.solution)
+  expect(applyReplayEvents(emptyReplayState(),opening,'student').teacherStats).toBeUndefined()
 })

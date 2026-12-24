@@ -2,6 +2,18 @@ import type { components } from '../../shared/api/generated'
 import type { RoomEvent } from '../../shared/realtime/protocol'
 import { applyRoundEvent, type Answer, type Round } from '../student/state/round-state'
 
+type TeacherStats = Pick<components['schemas']['Statistics'],
+  'roundId' | 'throughSeq' | 'submittedCount' | 'correctCount' | 'optionCounts'>
+
+function teacherTotals(round: Round, throughSeq: string, source?: TeacherStats | null): TeacherStats {
+  return {
+    roundId: round.roundId, throughSeq,
+    submittedCount: source?.submittedCount ?? 0,
+    correctCount: source?.correctCount ?? 0,
+    optionCounts: source?.optionCounts ?? round.options.map(o => ({optionId:o.optionId, count:0})),
+  }
+}
+
 type Room = components['schemas']['Room']
 type Snapshot = components['schemas']['Snapshot']
 type TextMessage = components['schemas']['TextMessage']
@@ -25,7 +37,7 @@ export type ReplayState = {
   activeRound: Round | null
   /** 本人在游标处的作答。 */
   myAnswer: Answer | null
-  submittedCount?: number
+  teacherStats?: TeacherStats
   /** 举手队列，含已取消与已选中项。 */
   hands: Hand[]
   /** 游标处仍在进行的互动。 */
@@ -43,7 +55,9 @@ export function replayFromSnapshot(snapshot: Snapshot): ReplayState {
     room: snapshot.room,
     rounds: active ? [active] : [],
     activeRound: active,
-    submittedCount: snapshot.statistics?.submittedCount,
+    teacherStats: active && snapshot.statistics
+      ? teacherTotals(active, snapshot.throughSeq, snapshot.statistics)
+      : undefined,
     myAnswer: snapshot.myAnswer ?? null,
     hands: [...(snapshot.hands ?? [])],
     activeCall: snapshot.activeCall ?? null,
@@ -69,7 +83,7 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
   let room = state.room
   let activeRoundId = state.activeRound?.roundId ?? null
   let myAnswer = state.myAnswer
-  let submittedCount = state.submittedCount
+  let teacherStats = state.teacherStats
   let activeCall = state.activeCall
   let messages = state.messages
 
@@ -88,7 +102,7 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
         rounds.set(next.roundId, next)
         if (event.type === 'ROUND_OPENED') {
           activeRoundId = next.roundId
-          if (room?.ownerId === viewerId) submittedCount = 0
+          if (room?.ownerId === viewerId) teacherStats = teacherTotals(next, event.roomSeq)
         }
         break
       }
@@ -102,8 +116,16 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
       }
       case 'ANSWER_ACCEPTED': {
         const answer = payload.answer as Answer | undefined
-        if (answer && room?.ownerId === viewerId && answer.roundId === activeRoundId) {
-          submittedCount = (submittedCount ?? 0) + 1
+        // 教师统计只累计当前轮次、快照之后的新回执。保留旧帧供定位和对照。
+        if (answer && room?.ownerId === viewerId && teacherStats && answer.roundId === teacherStats.roundId &&
+            BigInt(event.roomSeq) > BigInt(teacherStats.throughSeq)) {
+          teacherStats = {
+            roundId: answer.roundId, throughSeq: event.roomSeq,
+            submittedCount: teacherStats.submittedCount + 1,
+            correctCount: teacherStats.correctCount + Number(answer.isCorrect === true),
+            optionCounts: teacherStats.optionCounts.map(o => answer.selectedOptionIds.includes(o.optionId)
+              ? {...o, count:o.count + 1} : o),
+          }
         }
         if (answer && payload.userId === viewerId) myAnswer = answer
         break
@@ -148,7 +170,7 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
     rounds: [...rounds.values()],
     activeRound: activeRoundId ? rounds.get(activeRoundId) ?? null : null,
     myAnswer,
-    submittedCount,
+    teacherStats,
     hands: [...hands.values()],
     activeCall,
     messages,
