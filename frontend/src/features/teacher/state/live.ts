@@ -4,6 +4,7 @@ import { serverNow } from '../../../shared/api/server-clock'
 import { readSnapshot, reportTelemetry, type Statistics, type TelemetryInput } from '../api/requests'
 import { teacherFailureText } from '../api/errors'
 import type { RoomConsoleStore } from './room-console'
+import { useAnswerProgress } from './answers'
 import { observePaints } from './paints'
 import { newer, write } from './teaching'
 
@@ -15,12 +16,10 @@ export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:numb
   let lastSample = -Infinity
   const revision = ref(0)
   const pushed = shallowRef<Statistics>()
-  const answerSeq = ref('0')
+  const {answerSeq, record, takeSample} = useAnswerProgress(store.snapshot)
   const telemetryError = ref('')
   const paintRoot = useTemplateRef<HTMLElement>('paintRoot')
   let stopPaints: (()=>void) | undefined
-  // 仅用于低频 API-47 看板抽样，完整绘制记录由控制器按覆盖序号关联。
-  let pending: {id:string,time:number,seq:string,roundId:string}|undefined
 
   function sample(kind:TelemetryInput['kind'], correlationId:string, start:number) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -42,9 +41,9 @@ export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:numb
     stopPaints = observePaints(paintRoot.value, id, () => store.snapshot.value?.activeRound?.roundId, frame => {
       // 看板仅抽样。控制器的逐条回执匹配独立于此限流。
       if (frame.kind === 'HAND_RENDER') sample(frame.kind,frame.handId,Date.parse(frame.raisedAt))
-      else if (pending?.roundId === frame.roundId && BigInt(frame.throughSeq)>=BigInt(pending.seq)) {
-        sample(frame.kind,pending.id,pending.time)
-        pending = undefined
+      else {
+        const receipt = takeSample(frame.roundId,frame.throughSeq)
+        if (receipt) sample(frame.kind,receipt.eventId,Date.parse(receipt.occurredAt))
       }
     })
   })
@@ -83,20 +82,12 @@ export function useLiveRoom(id:string, store:RoomConsoleStore, closed:(code:numb
     void store.loadMembers()
     revision.value++
   })
-  watch(()=>store.snapshot.value?.activeRound?.roundId,(next,prev)=>{
-    if (prev && next!==prev) {
-      answerSeq.value = '0'
-      pending = undefined
-    }
-  })
   session.onEvents(events => {
     for (const e of events) {
       if (e.type.startsWith('ROOM_') || e.type.startsWith('ROUND_')) reload()
       if (e.type==='ANSWER_ACCEPTED') {
         const answer = e.payload.answer as {roundId:string}
-        if (answer?.roundId !== store.snapshot.value?.activeRound?.roundId) continue
-        answerSeq.value = e.roomSeq
-        pending = {id:e.eventId,time:Date.parse(e.occurredAt),seq:e.roomSeq,roundId:answer.roundId}
+        if (answer?.roundId) record(answer.roundId,e)
       }
     }
   })

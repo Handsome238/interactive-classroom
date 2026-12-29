@@ -61,14 +61,48 @@ async function checkReverse(t,s,paint) {
   await action(second,'close')
   const old=await api(t,rounds+'/'+b.roundId+'/statistics')
   assert.equal(old.submittedCount,0)
-  const first=await action(a,'open')
+  await t.getByRole('button',{name:'公布答案',exact:true}).waitFor()
   const box=t.locator('[data-stat-round="'+a.roundId+'"]')
-  await box.waitFor()
-  let start
-  const receipt=await api(s,rounds+'/'+a.roundId+'/answers',{selectedOptionIds:['opt_a']},()=>{ start=performance.now() })
+  // 保留真实的开题快照，等首份作答事件先送达教师页后再放行。
+  const captured=Promise.withResolvers()
+  const release=Promise.withResolvers()
+  const pattern='**/api/v1'+room+'/snapshot'
+  const delay=async route=>{
+    const response=await route.fetch()
+    const snapshot=(await response.json()).data
+    if(snapshot?.activeRound?.roundId===a.roundId) {
+      captured.resolve(snapshot)
+      await release.promise
+    }
+    await route.fulfill({response})
+  }
+  const readSeq=[]
+  const observe=req=>{
+    const url=new URL(req.url())
+    if(url.pathname==='/api/v1'+rounds+'/'+a.roundId+'/statistics') readSeq.push(url.searchParams.get('minSeq'))
+  }
+  t.on('request',observe)
+  await t.route(pattern,delay)
+  let start,first,receipt,timeout
+  try {
+    first=await action(a,'open')
+    const early=await Promise.race([captured.promise,new Promise((_,reject)=>{
+      timeout=setTimeout(()=>reject(Error('未收到甲题开题快照')),12000)
+    })])
+    assert.equal(early.statistics.submittedCount,0)
+    receipt=await api(s,rounds+'/'+a.roundId+'/answers',{selectedOptionIds:['opt_a']},()=>{ start=performance.now() })
+    await t.waitForFunction(seq=>window.lastAnswerSeq===seq,receipt.roomSeq)
+    assert.ok(BigInt(early.throughSeq)<BigInt(receipt.roomSeq))
+    console.log('Delayed snapshot',early.throughSeq,'answer',receipt.roomSeq)
+  } finally {
+    clearTimeout(timeout)
+    release.resolve()
+  }
   assert.equal(receipt.roundId,a.roundId)
   assert.equal(receipt.isCorrect,null)
   await t.locator('[data-stat-round="'+a.roundId+'"][data-submitted="1"]').waitFor()
+  t.off('request',observe)
+  await t.unroute(pattern,delay)
   const snapshot=await api(t,room+'/snapshot')
   const stats=await api(t,rounds+'/'+a.roundId+'/statistics?minSeq='+receipt.roomSeq)
   for (const v of [snapshot.statistics,stats]) {
@@ -88,6 +122,8 @@ async function checkReverse(t,s,paint) {
   console.log('WS stats.updated',wire.map(v=>[v.roundId,v.submittedCount,v.throughSeq]))
   if (!wire.some(v=>v.roundId===a.roundId && v.submittedCount===1 && BigInt(v.throughSeq)>=BigInt(receipt.roomSeq))) {
     console.warn('B3/C2 待核查：未收到覆盖甲题回执的正确推送，E1 单独验证页面补读')
+    assert.ok(readSeq.includes(receipt.roomSeq),'缺少教师页按首份回执序号补读统计的请求')
+    console.log('PASS teacher API-31 minSeq',readSeq)
   }
   await t.evaluate(({old,roomId})=>{
     window.testSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
@@ -112,6 +148,9 @@ async function checkReverse(t,s,paint) {
   const frames=[1,2,3].map(n=>paint(roomId,{roundId:a.roundId,roomSeq:String(BigInt(stats.throughSeq)+BigInt(n))},batchStart))
   assert.ok(frames.every(f=>f && f.receivedAt===frames[0].receivedAt))
   console.log('PASS simulated batch',frames.map(f=>[f.roomSeq,f.throughSeq,f.receivedAt]))
+  // 清除模拟推送的超前序号，确认真实统计恢复后再继续后续用例。
+  await t.reload()
+  await t.locator('[data-stat-round="'+a.roundId+'"][data-submitted="1"]').waitFor()
   await action(first,'close')
   console.log('PASS E1 reverse, snapshot, API-31, details and stale push',receipt.answerId)
 }
@@ -136,6 +175,11 @@ const login = async (user,password) => {
         this.addEventListener('message',e=>{
           const f=JSON.parse(e.data)
           if(f.type==='stats.updated') window.statsFrames.push(f.payload)
+          if(f.type==='events.batch') {
+            for(const event of f.payload.events) {
+              if(event.type==='ANSWER_ACCEPTED') window.lastAnswerSeq=event.roomSeq
+            }
+          }
         })
         if (new URL(this.url).pathname === '/ws/v1') window.closeClassroomSocket = () => this.close(4000,'E reconnect test')
       }
