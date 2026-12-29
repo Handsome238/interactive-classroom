@@ -29,7 +29,6 @@ import edu.classroom.shared.idempotency.IdempotencyExecutor.Result;
 import edu.classroom.shared.transaction.ClassroomWriter;
 import java.time.Instant;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Service;
@@ -119,16 +118,16 @@ public class InteractionService {
             if (!repository.isJoinedStudent(roomId, studentId)) throw new BusinessException(ErrorCode.MEMBER_NOT_FOUND);
             if (existing != null) {
                 if ("INVITED".equals(existing.state()) && studentId.equals(existing.studentId())
-                    && Objects.equals(handId, existing.handId())) return existing;
+                    && (handId == null || handId.equals(existing.handId()))) return existing;
                 throw new BusinessException(ErrorCode.CALL_BUSY);
             }
-            if (handId != null) {
-                Hand waiting = waitingHand(roomId, studentId);
-                if (waiting == null || !handId.equals(waiting.handId())) throw new BusinessException(ErrorCode.NOT_FOUND);
-                repository.selectHand(handId);
-            }
+            // 从名单点名也要消费该学生的等待项，通话事件携带相同的 handId 供回放移除。
+            Hand waiting = waitingHand(roomId, studentId);
+            String selected = waiting == null ? null : waiting.handId();
+            if (handId != null && !handId.equals(selected)) throw new BusinessException(ErrorCode.NOT_FOUND);
+            if (selected != null) repository.selectHand(selected);
             String callId = UUID.randomUUID().toString();
-            repository.insertCall(callId, roomId, teacher.userId(), studentId, handId, now.plusSeconds(30));
+            repository.insertCall(callId, roomId, teacher.userId(), studentId, selected, now.plusSeconds(30));
             return transitions.publish(roomId, callId);
         });
         return new Creation(result, existing == null);

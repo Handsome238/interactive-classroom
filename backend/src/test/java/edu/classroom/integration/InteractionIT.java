@@ -46,6 +46,26 @@ class InteractionIT extends ClassroomIntegrationSupport {
     }
 
     @Test
+    void directInvitationSelectsOnlyTheNamedStudentsHandAndAllowsRaisingAgain() throws Exception {
+        String room = runningRoom();
+        String path = "/rooms/" + room;
+        String hands = path + "/hands";
+        String hand = data(write(POST, hands, student, null, UUID.randomUUID())).path("handId").asText();
+        write(POST, hands, otherStudent, null, UUID.randomUUID()).andExpect(status().isCreated());
+        JsonNode invited = invite(room, student, null);
+        assertThat(invited.path("handId").asText()).isEqualTo(hand);
+        read(path + "/snapshot", teacher).andExpect(jsonPath("$.data.hands.length()").value(1))
+                .andExpect(jsonPath("$.data.hands[0].userId").value(otherStudent.userId()));
+        write(POST, path + "/calls", teacher, mapper.createObjectNode().put("studentId", student.userId()).putNull("handId"),
+                UUID.randomUUID()).andExpect(status().isOk()).andExpect(jsonPath("$.data.callId").value(invited.path("callId").asText()));
+        write(PATCH, path + "/calls/" + invited.path("callId").asText(), student,
+                Map.of("action", "DECLINE", "expectedVersion", invited.path("version").asInt()), UUID.randomUUID())
+                .andExpect(status().isOk());
+        read(hands, student).andExpect(jsonPath("$.data.items.length()").value(0));
+        write(POST, hands, student, null, UUID.randomUUID()).andExpect(status().isCreated());
+    }
+
+    @Test
     void expiresAnUnansweredInvitationAndFreesItsQueueAndCallSlot() throws Exception {
         String room = runningRoom();
         String handsPath = "/rooms/" + room + "/hands";
