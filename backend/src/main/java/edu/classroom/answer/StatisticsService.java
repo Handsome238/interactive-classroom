@@ -23,9 +23,11 @@ public class StatisticsService {
     private final RoomAccess access;
     private final StatisticsStore store;
     private final JdbcTemplate jdbc;
+    private final RoundViews views;
 
     public StatisticsService(AnswerRepository answers, RoundRepository rounds, RoomAccess access, StatisticsStore store,
-                             JdbcTemplate jdbc) {
+                             JdbcTemplate jdbc, RoundViews views) {
+        this.views = views;
         this.answers = answers; this.rounds = rounds; this.access = access; this.store = store; this.jdbc = jdbc;
     }
 
@@ -49,8 +51,8 @@ public class StatisticsService {
     /** 统计推送用的入口：始终针对最近一次已发布轮次，throughSeq 取调用方要求覆盖的序号之后的上界。 */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public RoundViews.Statistics statisticsForPush(UUID roomId, SessionUser teacher, String throughSeq) {
-        var row = rounds.latestPublished(roomId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        return statistics(roomId, UUID.fromString(row.roundId()), teacher, throughSeq);
+        var roundId = views.latestPublishedId(roomId, upperBound(roomId)).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return statistics(roomId, UUID.fromString(roundId), teacher, throughSeq);
     }
 
     private RoundViews.Statistics compute(UUID roomId, RoundRepository.Row row, long upper) {

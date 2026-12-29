@@ -182,12 +182,6 @@ public class RoundRepository {
                 this::row, roomId.toString());
     }
 
-    /** 统计推送只在最近一次已发布轮次上产生；没有已发布轮次时返回空。 */
-    public Optional<Row> latestPublished(UUID roomId) {
-        return jdbc.query(base() + " WHERE r.room_id=? AND r.state<>'DRAFT' ORDER BY r.created_at DESC,r.round_id DESC LIMIT 1",
-                this::row, roomId.toString()).stream().findFirst();
-    }
-
     public Instant now() {
         return jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(3)", (r, n) -> r.getTimestamp(1).toInstant());
     }
