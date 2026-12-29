@@ -73,6 +73,30 @@ class AnswerIT extends RoundsTestSupport {
     }
 
     @Test
+    void reorderedOptionsReplayWithoutConsumingSubmissionQuota() throws Exception {
+        String roomId = startedRoom(5);
+        member(roomId, student, "JOINED");
+        var question = question(teacher, "MULTIPLE", List.of("a", "b", "c"), List.of("a", "b"));
+        String roundId = draftRound(roomId, question.path("questionId").asText(), 60, false).path("roundId").asText();
+        openRound(roomId, roundId);
+        String path = "/rooms/" + roomId + "/rounds/" + roundId + "/answers";
+        UUID key = UUID.randomUUID();
+        var first = data(write(HttpMethod.POST, path, student, Map.of("selectedOptionIds", List.of("b", "a")), key)
+                .andExpect(status().isCreated()));
+        for (int i = 0; i < 12; i++) {
+            var replay = data(write(HttpMethod.POST, path, student, Map.of("selectedOptionIds", List.of("a", "b")),
+                    i < 6 ? key : UUID.randomUUID()).andExpect(status().isOk()));
+            assertThat(replay).isEqualTo(first);
+        }
+        var changed = Map.of("selectedOptionIds", List.of("a", "c"));
+        assertThat(errorCode(write(HttpMethod.POST, path, student, changed, key).andExpect(status().isConflict())))
+                .isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(errorCode(write(HttpMethod.POST, path, student, changed, UUID.randomUUID()).andExpect(status().isConflict())))
+                .isEqualTo("ANSWER_ALREADY_SUBMITTED");
+        assertThat(eventCount(roomId, "ANSWER_ACCEPTED")).isOne();
+    }
+
+    @Test
     void changingTheAnswerIsRejected() throws Exception {
         String[] ctx = openedSingleChoiceRound(List.of(student), 60);
         submit(ctx[0], ctx[1], student, List.of("opt_a"), UUID.randomUUID());

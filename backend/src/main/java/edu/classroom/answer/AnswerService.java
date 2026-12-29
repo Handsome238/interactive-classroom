@@ -3,6 +3,8 @@ package edu.classroom.answer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import edu.classroom.classroom.RoomAccess;
 import edu.classroom.identity.SessionUser;
+import edu.classroom.realtime.application.RateLimitService;
+import edu.classroom.realtime.domain.RateLimitScenario;
 import edu.classroom.shared.api.*;
 import edu.classroom.shared.event.*;
 import edu.classroom.shared.idempotency.IdempotencyExecutor;
@@ -25,10 +27,12 @@ public class AnswerService {
     private final IdempotencyExecutor idempotency;
     private final EventAppender events;
     private final ObjectMapper mapper;
+    private final RateLimitService rateLimits;
 
     public AnswerService(AnswerRepository answers, RoundRepository rounds, RoomAccess access, ClassroomWriter writer,
-                         IdempotencyExecutor idempotency, EventAppender events, ObjectMapper mapper) {
+                         IdempotencyExecutor idempotency, EventAppender events, ObjectMapper mapper, RateLimitService rateLimits) {
         this.answers = answers; this.rounds = rounds; this.access = access; this.writer = writer;
+        this.rateLimits = rateLimits;
         this.idempotency = idempotency; this.events = events; this.mapper = mapper;
     }
 
@@ -37,12 +41,12 @@ public class AnswerService {
         access.requireMember(roomId, user, false);
         var now = writer.lock(roomId);
         access.requireMember(roomId, user, false);
+        var selected = normalize(input.selectedOptionIds());
         boolean[] logical = {false};
         var result = idempotency.execute(UUID.fromString(user.userId()), "POST",
-                "/api/v1/rooms/" + roomId + "/rounds/" + roundId + "/answers", key, mapper.valueToTree(input), () -> {
+                "/api/v1/rooms/" + roomId + "/rounds/" + roundId + "/answers", key, mapper.valueToTree(new Submit(selected)), () -> {
                     var row = rounds.lock(roomId, roundId);
                     if (!rounds.eligible(roundId, user.userId())) throw new BusinessException(ErrorCode.NOT_ELIGIBLE);
-                    List<String> selected = normalize(input.selectedOptionIds());
 
                     var existing = answers.find(roomId, roundId, user.userId());
                     if (existing != null) {
@@ -54,6 +58,8 @@ public class AnswerService {
                         }
                         throw new BusinessException(ErrorCode.ANSWER_ALREADY_SUBMITTED);
                     }
+                    // 同键重放和已落库的逻辑重复都已返回，只有新作答尝试占用配额。
+                    rateLimits.acquire(RateLimitScenario.ANSWER_SUBMIT, user.userId());
                     if (!"OPEN".equals(row.state()) || row.deadlineAt() == null || !now.isBefore(row.deadlineAt()))
                         throw new BusinessException(ErrorCode.ROUND_CLOSED);
                     validate(selected, row);
