@@ -2,7 +2,7 @@
 // 课堂事实对账：把「API 看到的」「数据库里存的」「回放读到的」三份表示逐项对齐。
 //
 // 覆盖项目计划书 10.2「答案完整性」「回放一致性」与 T05/T09/T12 的可核对部分；
-// 答题链路（API-23~32）实现后会自动启用 C7 回执对账，当前标记为 SKIP。
+//   node tools/reconcile.mjs --receipts artifacts/sample-classroom.json  # 按成功回执逐条核对
 //
 // 用法（仓库根目录）：
 //   node tools/reconcile.mjs                     # 自动选教师最近创建的一个课堂
@@ -13,7 +13,7 @@
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0' // 本地自签证书；仅用于对账工具
 
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { listAnswers, compareAnswers } from './answer-audit.mjs'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -131,10 +131,10 @@ function findDocker() {
 }
 
 /** 通过容器内 mysql 客户端执行只读查询；返回制表符分隔的行数组。 */
-function mysql(sql, env) {
+function mysql(sql) {
   const output = execFileSync(docker, ['compose', 'exec', '-T', 'mysql', 'sh', '-c',
-    `MYSQL_PWD="${env.DB_PASSWORD}" mysql -u"${env.DB_USER}" classroom -N -B -e "${sql}"`],
-  { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 })
+    'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE" -N -B'],
+  { cwd: root, input: sql + ';', encoding: 'utf8', stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 })
   return output.split(/\r?\n/).filter(Boolean).map(line => line.split('\t'))
 }
 
@@ -153,15 +153,15 @@ async function fetchAllEvents(session, roomId, upperBound) {
   const events = []
   let afterSeq = '0'
   let scanned = '0'
-  let pages = 0
-  while (pages++ < 100) {
+  while (true) {
     const response = await session.get(`/api/v1/rooms/${roomId}/events?afterSeq=${afterSeq}&untilSeq=${upperBound}&limit=${config.pageLimit}`)
     if (response.status !== 200) throw new Error(`事件补齐失败 HTTP ${response.status} ${response.text.slice(0, 160)}`)
     const page = response.json.data
     events.push(...page.events)
     scanned = page.scannedThroughSeq
     if (!page.hasMore) break
-    afterSeq = page.scannedThroughSeq
+    if (BigInt(scanned) <= BigInt(afterSeq)) throw new Error('事件分页游标没有推进')
+    afterSeq = scanned
   }
   return { events, scannedThroughSeq: scanned }
 }
@@ -173,6 +173,7 @@ async function main() {
     if (!docker) {
       console.warn('找不到 docker：改为纯 API 对账（数据库检查将被跳过）')
       config.useDb = false
+      fail('DB', '数据库核对未完成', '未检测到 Docker，纯 API 检查请指定 --no-db')
     }
   }
 
@@ -180,8 +181,17 @@ async function main() {
   const session = await teacher.login('teacher01', env.SEED_TEACHER_PASSWORD)
   if (session.user.role !== 'TEACHER') throw new Error('teacher01 不是教师账号')
 
+  const filePath = option('receipts', null)
+  if (flag('receipts') && !filePath) throw new Error('--receipts 需要文件路径')
+  const sample = filePath ? JSON.parse(readFileSync(filePath, 'utf8')) : null
+  if (filePath && (!sample?.roomId || !Array.isArray(sample.receipts) || !sample.receipts.length)) {
+    throw new Error('回执文件需要 roomId 和非空 receipts 数组')
+  }
+  if (sample && config.roomId && config.roomId !== sample.roomId) throw new Error('回执和指定课堂不一致')
+  config.roomId ??= sample?.roomId
   const room = config.roomId ? { roomId: config.roomId } : await pickRoom(teacher)
   const roomId = room.roomId
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(roomId)) throw new Error('课堂 ID 格式错误')
   console.log(`\n对账课堂：${roomId}`)
   console.log(`数据来源：API ${config.base}${config.useDb ? ' + MySQL（容器内）' : ''}\n`)
 
@@ -219,7 +229,7 @@ async function main() {
 
   // --- C3 事件数量与数据库一致
   if (config.useDb) {
-    const [row] = mysql(`SELECT COUNT(*), COALESCE(MAX(room_seq),0) FROM room_event WHERE room_id='${roomId}'`, env)
+    const [row] = mysql(`SELECT COUNT(*), COALESCE(MAX(room_seq),0) FROM room_event WHERE room_id='${roomId}'`)
     const dbCount = numeric(row[0])
     const dbMax = numeric(row[1])
     if (dbCount === events.length && dbMax === headSeq) {
@@ -229,7 +239,7 @@ async function main() {
     }
 
     // --- C1 写序号上界三处一致
-    const [writer] = mysql(`SELECT COALESCE(last_seq,0) FROM classroom_writer WHERE room_id='${roomId}'`, env)
+    const [writer] = mysql(`SELECT COALESCE(last_seq,0) FROM classroom_writer WHERE room_id='${roomId}'`)
     const lastSeq = writer ? numeric(writer[0]) : -1
     if (lastSeq === headSeq && lastSeq === dbMax) {
       pass('C1', 'writer.last_seq = 快照 throughSeq = 数据库最大序号', `${lastSeq}`)
@@ -240,7 +250,7 @@ async function main() {
 
     // --- C4 outbox 已追平
     const [pending] = mysql(`SELECT COUNT(*) FROM outbox o JOIN room_event e ON e.event_id=o.event_id
-      WHERE e.room_id='${roomId}' AND o.status<>'PUBLISHED'`, env)
+      WHERE e.room_id='${roomId}' AND o.status<>'PUBLISHED'`)
     const pendingCount = numeric(pending[0])
     if (pendingCount === 0) {
       pass('C4', 'outbox 已全部发布', 'pending=0')
@@ -277,36 +287,36 @@ async function main() {
     skip('C6', '学生视角不含他人私有事件且游标到上界', error.message)
   }
 
-  // --- C7 答案回执对账（等 B 的答题链路）
-  if (config.useDb) {
-    const [answers] = mysql(`SELECT COUNT(*) FROM answer WHERE room_id='${roomId}'`, env)
-    const answerCount = numeric(answers[0])
-    if (answerCount === 0) {
-      skip('C7', '成功回执集合与数据库答案集合一致', '本课堂尚无作答（答题接口 API-29 未实现）')
+  // 对账时停止写入，所有来源必须指向同一课堂。
+  const audit = {}
+  function compare(id, title, expected, actual, replays = false) {
+    const diff = compareAnswers(expected, actual, replays)
+    audit[id] = diff
+    const detail = `预期 ${diff.expected}，实际 ${diff.actual}，缺失 ${diff.missing.length}，多出 ${diff.extra.length}，重复 ${diff.duplicates.length}，不一致 ${diff.mismatched.length}`
+    if (!expected.length && !actual.length) skip(id, title, '课堂没有作答')
+    else (diff.ok ? pass : fail)(id, title, detail)
+  }
+  try {
+    const { rounds, answers } = await listAnswers(teacher, roomId)
+    audit.rounds = rounds
+    const accepted = events.filter(e => e.type === 'ANSWER_ACCEPTED').map(e => {
+      if (e.payload?.answer?.roomSeq !== e.roomSeq) throw new Error('答案与事件序号不一致 ' + e.roomSeq)
+      return e.payload.answer
+    })
+    compare('C7a', '教师明细与作答事件', answers, accepted)
+    if (config.useDb) {
+      const rows = mysql(`SELECT answer_id,round_id,room_seq FROM answer WHERE room_id='${roomId}'`)
+        .map(([answerId, roundId, roomSeq]) => ({ answerId, roundId, roomSeq }))
+      compare('C7b', '教师明细与数据库', answers, rows)
+      if (sample) compare('C7', '成功回执与数据库', sample.receipts, rows, true)
+      else skip('C7', '成功回执与数据库', '未指定 --receipts 文件')
     } else {
-      const response = await teacher.get(`/api/v1/rooms/${roomId}/rounds`)
-      if (response.status !== 200) {
-        fail('C7', '成功回执集合与数据库答案集合一致', `无法读取轮次 HTTP ${response.status}`)
-      } else {
-        let apiAnswers = 0
-        for (const round of response.json.data.items ?? []) {
-          let cursor = null
-          do {
-            const page = await teacher.get(`/api/v1/rooms/${roomId}/rounds/${round.roundId}/answers?limit=100${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`)
-            if (page.status !== 200) break
-            apiAnswers += (page.json.data.items ?? []).length
-            cursor = page.json.data.nextCursor
-          } while (cursor)
-        }
-        if (apiAnswers === answerCount) {
-          pass('C7', '成功回执集合与数据库答案集合一致', `db=${answerCount} api=${apiAnswers}`)
-        } else {
-          fail('C7', '成功回执集合与数据库答案集合一致', `db=${answerCount} api=${apiAnswers}`)
-        }
-      }
+      skip('C7b', '教师明细与数据库', '未启用数据库检查')
+      if (sample) compare('C7c', '成功回执与教师明细', sample.receipts, answers, true)
+      skip('C7', '成功回执与数据库', '未启用数据库检查')
     }
-  } else {
-    skip('C7', '成功回执集合与数据库答案集合一致', '未启用数据库检查')
+  } catch (error) {
+    fail('C7', '作答核对未完成', error.message)
   }
 
   const failed = checks.filter(check => check.status === 'FAIL').length
@@ -320,7 +330,7 @@ async function main() {
   const file = resolve(dir, `${stamp}-${roomId}.json`)
   writeFileSync(file, JSON.stringify({
     target: config.base, roomId, headSeq, eventCount: events.length,
-    checks, generatedAt: new Date().toISOString()
+    checks, audit, generatedAt: new Date().toISOString()
   }, null, 2), 'utf8')
   console.log(`证据：${file}`)
 

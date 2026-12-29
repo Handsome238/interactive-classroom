@@ -136,7 +136,7 @@ for (let i = 0; i < students.length; i++) {
     { body: { selectedOptionIds: [selected] }, headers: { 'Idempotency-Key': randomUUID() } })
   check(submitted.status === 201 && submitted.json.data.isCorrect === null, `student${i + 1} 提交答案`,
     `roomSeq=${submitted.json?.data?.roomSeq}`)
-  receipts.push({ answerId: submitted.json.data.answerId, selected, roomSeq: submitted.json.data.roomSeq })
+  receipts.push({ roundId, answerId: submitted.json.data.answerId, selected, roomSeq: submitted.json.data.roomSeq })
 }
 
 // 7. 幂等与截止：同一学生用原键重放只返回原回执
@@ -198,7 +198,10 @@ for (let i = 0; i < everyone.length; i++) {
   const selected = i === 4 ? 'opt_b' : 'opt_a'
   const submitted = await everyone[i].call('POST', `/api/v1/rooms/${roomId}/rounds/${retestRoundId}/answers`,
     { body: { selectedOptionIds: [selected] }, headers: { 'Idempotency-Key': randomUUID() } })
-  check(submitted.status === 201, `二测 student${i + 1} 提交`)
+  if (check(submitted.status === 201, `二测 student${i + 1} 提交`)) {
+    const { answerId, roomSeq } = submitted.json.data
+    receipts.push({ roundId: retestRoundId, answerId, selected, roomSeq })
+  }
 }
 await teacher.post(`/api/v1/rooms/${roomId}/rounds/${retestRoundId}/close`, { expectedVersion: 2 })
 await teacher.post(`/api/v1/rooms/${roomId}/rounds/${retestRoundId}/reveal`, { expectedVersion: 3 })
@@ -229,7 +232,7 @@ const sample = {
     round1: { submittedCount: studentCount, correctCount: 3, correctRate: 0.6, participationRate: 1 },
     round2: { submittedCount: studentCount + 1, correctCount: 5, matchedCount: 5, beforeRate: 0.6, afterRate: 0.8 }
   },
-  receipts: receipts.map(item => ({ roomSeq: item.roomSeq, selected: item.selected })),
+  receipts,
   generatedAt: new Date().toISOString()
 }
 mkdirSync(resolve(root, 'artifacts'), { recursive: true })
