@@ -45,6 +45,7 @@ const fail = (id, title, detail) => record(id, title, 'FAIL', detail)
 const skip = (id, title, detail) => record(id, title, 'SKIP', detail)
 
 function loadEnv() {
+  if (process.env.SEED_TEACHER_PASSWORD && process.env.SEED_STUDENT_PASSWORD) return process.env
   const file = resolve(root, '.env')
   if (!existsSync(file)) throw new Error('缺少 .env：先运行 node tools/init-env.mjs')
   return Object.fromEntries(

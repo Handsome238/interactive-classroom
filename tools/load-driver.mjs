@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // 基础负载驱动（connections 场景）：N 名学生登录 → 凭加入码加入课堂 → 建立真实 WebSocket → 心跳保活。
 //
-// 覆盖项目计划书第十章「并发在线」与 10.1「基础负载」的连接部分；作答/统计链路要等 B 的
-// API-23~32 就绪后接上（届时新增 answers 场景，复用同一套会话与计时）。
+// 加 --rounds N 时复用在线学生会话，每轮并发答题，并由一名学生举手。
+//   node tools/load-driver.mjs --students 5 --rounds 2
 //
 // 用法（仓库根目录）：
 //   node tools/load-driver.mjs --students 200
@@ -28,6 +28,7 @@ const config = {
   students: Number(option('students', 200)),
   concurrency: Number(option('concurrency', 50)),
   hold: Number(option('hold', 15)),
+  rounds: Number(option('rounds', 0)),
   base: option('base', 'https://localhost:8443').replace(/\/$/, ''),
   timeoutMs: Number(option('timeout', 20)) * 1000
 }
@@ -36,6 +37,7 @@ const wsUrl = config.base.replace(/^http/, 'ws') + '/ws/v1'
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 
 function loadEnv() {
+  if (process.env.SEED_TEACHER_PASSWORD && process.env.SEED_STUDENT_PASSWORD) return process.env
   const file = resolve(root, '.env')
   if (!existsSync(file)) throw new Error('缺少 .env：先运行 node tools/init-env.mjs')
   return Object.fromEntries(
@@ -181,14 +183,19 @@ async function mapLimit(items, limit, worker) {
 
 async function main() {
   const env = loadEnv()
-  if (config.students < 1) throw new Error('--students 至少为 1')
+  if (!Number.isInteger(config.concurrency) || config.concurrency < 1 || !Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0) {
+    throw new Error('--concurrency 和 --timeout 必须大于零，并发数须为整数')
+  }
+  if (!Number.isInteger(config.rounds) || config.rounds < 0) throw new Error('--rounds 需要非负整数')
+  if (!Number.isInteger(config.students) || config.students < 1) throw new Error('--students 至少为 1')
   if (config.students > 200) {
     console.warn(`课堂容量上限为 200，已把学生数从 ${config.students} 收敛到 200`)
     config.students = 200
   }
 
   console.log(`目标：${config.base}`)
-  console.log(`学生数：${config.students}  并发：${config.concurrency}  保活：${config.hold}s\n`)
+  const scenario = config.rounds ? `作答 ${config.rounds} 轮` : `保活 ${config.hold}s`
+  console.log(`学生数：${config.students}  登录并发：${config.concurrency}  ${scenario}\n`)
 
   const teacher = new Session(config.base)
   await teacher.login('teacher01', env.SEED_TEACHER_PASSWORD)
@@ -222,6 +229,7 @@ async function main() {
           } catch {
             return // 非 JSON 帧不影响计数
           }
+          if (frame.type === 'subscribed') record.subscribed = true
           if (frame.type === 'pong') {
             record.pongs++
             return
@@ -241,7 +249,7 @@ async function main() {
           v: 1, type: 'subscribe', msgId: randomUUID(), replyTo: null,
           roomId: room.roomId, sentAt: new Date().toISOString(), payload: { afterSeq: '0' }
         }))
-        sockets.push({ socket, record })
+        sockets.push({ socket, record, session })
       } catch (error) {
         record.error = error.message
       }
@@ -251,6 +259,30 @@ async function main() {
 
   const connected = records.filter(record => record.error === null)
   console.log(`登录/加入/建连完成：${connected.length}/${config.students}`)
+
+  if (config.rounds) {
+    const { runAnswerLoad } = await import('./answer-load.mjs')
+    const heartbeat = setInterval(() => {
+      for (const { socket } of sockets) {
+        if (socket.readyState === 1) socket.send(JSON.stringify({
+          v: 1, type: 'ping', msgId: randomUUID(), replyTo: null, roomId: room.roomId,
+          sentAt: new Date().toISOString(), payload: { clientSendMs: Date.now() }
+        }))
+      }
+    }, 5000)
+    try {
+      const until = performance.now() + config.timeoutMs
+      while (sockets.some(s => !s.record.subscribed) && performance.now() < until) await sleep(50)
+      if (connected.length !== config.students || sockets.some(s => !s.record.subscribed)) {
+        throw new Error('学生未全部订阅成功，取消作答测试')
+      }
+      await runAnswerLoad({ root, config, teacher, sockets, room, metric })
+    } finally {
+      clearInterval(heartbeat)
+      for (const { socket } of sockets) socket.close()
+    }
+    return
+  }
 
   // 保活：每 5 秒一次 ping，与服务端心跳周期一致。
   const holdDeadline = Date.now() + config.hold * 1000
