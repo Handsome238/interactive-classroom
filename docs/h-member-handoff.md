@@ -6,8 +6,8 @@ H 负责的模块为 `edu.classroom.observability`，涵盖课堂演示看板 `A
 
 | 模块/入口 | 实现内容 |
 |---|---|
-| `API-46` (`GET /api/v1/rooms/{roomId}/observability`) | 教师只读本课堂指标：`healthyAppInstances`、`onlineStudents`、`pendingOutbox`、`oldestPendingAgeMs`、`lastCommittedSeq` 与三个 `MetricWindow`。同一 `REPEATABLE_READ` 一致性读事务内取数，避免各字段来自不同时刻；限流 `OBSERVABILITY` 每秒 1 次，超限返回 429 与 `Retry-After` |
-| `API-47` (`POST /api/v1/rooms/{roomId}/telemetry`) | 上报 `ANSWER_RENDER` / `HAND_RENDER` / `RECOVERY` 样本；走公共 `IdempotencyExecutor`，同键重复上报返回原结果且**不再计入窗口**，避免客户端重试把一次测量算成两条；样本不写 `room_event`，限流 `TELEMETRY` 每秒 5 条 |
+| `API-46` (`GET /api/v1/rooms/{roomId}/observability`) | 教师只读本课堂指标：`healthyAppInstances`、`onlineStudents`、`pendingOutbox`、`oldestPendingAgeMs`、`lastCommittedSeq` 与三个 `MetricWindow`。同一 `REPEATABLE_READ` 一致性读事务内取数，避免各字段来自不同时刻；限流 `OBSERVABILITY` 每会话每秒 1 次，超限返回 429 与 `Retry-After` |
+| `API-47` (`POST /api/v1/rooms/{roomId}/telemetry`) | 上报 `ANSWER_RENDER` / `HAND_RENDER` / `RECOVERY` 样本；走公共 `IdempotencyExecutor`，同键重复上报返回原结果且**不再计入窗口**，避免客户端重试把一次测量算成两条；样本不写 `room_event`，限流 `TELEMETRY` 每会话每秒 5 条 |
 | `MetricWindowStore` | 5 分钟滑动窗口，按 `roomId + kind` 隔离。窗口写在 Redis 有序集合（`classroom:metric:<roomId>:<kind>`，分数为毫秒时间戳、成员为微秒值 + 实例 + 序号，TTL 10 分钟），**跨实例共享**；Nginx 按连接分发请求时，上报落在 app-a、看板查询落在 app-b 也能读到同一份样本。Redis 不可用时降级为进程内窗口，样本量如实反映 |
 | `InstanceRegistry` | 每 5 秒写入 `classroom:instance:<id>`（TTL 30 秒）并登记到集合 `classroom:instances`；健康实例数按存活键计数，不使用 `KEYS` 扫描；Redis 故障时返回 1（仅能确认本实例在服务） |
 | 指标补齐 | 新增 `classroom_answer_to_render_seconds`（`scenario`、`clock_mode`）、`classroom_hand_to_render_seconds`（同标签）、`classroom_recovery_seconds`（`fault_type=client_reported`）、`classroom_idempotent_replays_total`（`operation`） |
@@ -15,8 +15,8 @@ H 负责的模块为 `edu.classroom.observability`，涵盖课堂演示看板 `A
 | `compose.observability.yml` + `infra/prometheus/` | 可选叠加的 Prometheus 抓取端，通过 `-f compose.observability.yml` 启用，不影响基础课堂环境；管理端口凭证在容器启动时写入 `password_file`，不落仓库；镜像按 `infra/images.lock.json` 固定 digest（`PROMETHEUS_IMAGE`） |
 | `tools/metrics-snapshot.mjs` | 不依赖 Prometheus 的证据采集：带 Basic 认证抓取 18091/18092 的 `/actuator/prometheus`，原始文本落 `artifacts/metrics/`（已忽略），终端打印业务指标摘要 |
 | `tools/fault-drill.mjs` | 四类故障注入矩阵：应用实例宕机（T04）、消息组件中断（T06）、缓存清空（T07）、网络断开（4.3）。每次采样「实例健康 + 待发事件」并输出时间线，结束自动恢复；证据落 `artifacts/faults/` |
-| `tools/load-driver.mjs` | 基础负载驱动（connections）：N 名学生登录 → 加入课堂 → 建立真实 WebSocket → 心跳保活，输出登录/加入/建连的 P50/P95/P99 与断线数；同一进程单调时钟计时，证据落 `artifacts/load/`。作答链路等 B 的 API-23~32 就绪后接入 `answers` 场景 |
-| `tools/reconcile.mjs` | 事实对账：C1 写序号上界三处一致、C2 事件单调完整、C3 事件数=数据库条数、C4 outbox 追平、C5 回放上界一致、C6 学生视角权限隔离、C7 回执=数据库答案（待答题链路）。证据落 `artifacts/reconcile/`，失败返回退出码 1 |
+| `tools/load-driver.mjs` | 基础负载驱动（connections）：N 名学生登录 → 加入课堂 → 建立真实 WebSocket → 心跳保活，输出登录/加入/建连的 P50/P95/P99 与断线数；同一进程单调时钟计时，证据落 `artifacts/load/`。加 `--rounds N` 运行并发作答、举手和教师绘制计时 |
+| `tools/reconcile.mjs` | 事实对账：C1 写序号上界三处一致、C2 事件单调完整、C3 事件数=数据库条数、C4 outbox 追平、C5 回放上界一致、C6 学生视角权限隔离、C7 按答案 ID、轮次与课堂序号比对成功回执、事件、教师明细和数据库。证据落 `artifacts/reconcile/`，失败返回退出码 1 |
 | 预置学生数量 | `SEED_STUDENT_COUNT`（默认 1，保持既有演示行为）；压测 200 人时设为 200，播种 `student01…studentNN`，已存在账号跳过以免重复计算 BCrypt |
 
 ## 与各成员的接入点
@@ -56,7 +56,7 @@ H 负责的模块为 `edu.classroom.observability`，涵盖课堂演示看板 `A
 2. `classroom_recovery_seconds` 目前只有 `fault_type=client_reported` 一路：客户端上报的恢复样本区分不出故障类型。故障演练阶段由脚本在服务端按 `fault_type=app_node|network|broker|redis` 直接 `Timer.record` 补齐。
 3. 看板样本来自登录客户端的 HTTP 上报，允许被伪造，只作交互观测；正式验收的 P99 由可信压测控制器记录原始样本，两者通过 `scenario` 标签区分（客户端上报固定 `client`）。
 4. Redis 故障期间样本降级为各实例本地窗口，看板只反映**本实例**观察到的样本；恢复后 Redis 路径重新成为唯一来源。这一降级不影响课堂事实（答案、事件仍在 MySQL）。
-5. 答题链路（`API-07~11`、`API-23~32`）尚未实现，「答题到统计绘制 P99」「峰值 200 次提交/秒」「答案完整性对账」等指标无法验证，是 H 剩余工作的主要外部依赖。
+5. 作答与举手计时已通过小样本联调。H 在完整部署中运行 200 人、100 轮压测，保存原始回执、教师绘制记录和对账差异。命令见[测试说明](testing.md)。
 
 ## 部署说明（双实例）
 

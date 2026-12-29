@@ -64,7 +64,7 @@ node tools/fault-drill.mjs --scenario all                         # 依次跑全
 注意两点：
 
 - **`network` 场景较慢**：应用健康检查是 `retries: 12 / interval: 10s`，断开网络后要累计 12 次失败才会被判 `unhealthy`，实测约 170 秒。这不是缺陷，是刻意让单次抖动不触发状态翻转。
-- **`outboxPending` 需要业务流量才有意义**：故障期间没有新事件时它保持 0。要验证「消息中断期间积压、恢复后补齐」，先制造一轮课堂事件（B 的答题链路就绪后），再跑 `broker` 场景。
+- **`outboxPending` 需要业务流量才有意义**：故障期间没有新事件时它保持 0。要验证「消息中断期间积压、恢复后补齐」，在 `broker` 场景中断期间提交答案，再核对恢复后的积压和统计。
 
 单个实例的手工启停仍可用：
 
@@ -113,6 +113,33 @@ docker compose --profile media ps
 2. 在部署主机执行 `docker compose stop app-a`。若被观察的浏览器连接到 `app-b`，本轮改为关闭 `app-b`。从发起关闭开始计时。浏览器应自动收到来自另一实例的 `server.hello`，并在 30 秒内恢复当前页面。观察端无需刷新或重新登录。
 3. 在文字场景中确认仍是同一 `callId`、旧消息不重复出现且双方可再发一条消息，随后正常结束互动。在举手场景中确认教师仍能看到原等待项，学生仍能撤回。记录故障前后实例、恢复耗时、互动标识和观察结果。每轮用 `docker compose start app-a` 或 `docker compose start app-b` 恢复被关闭的实例，确认两个实例正常后再进行下一轮。
 
+## 浏览器联调与作答压测
+
+在独立测试环境运行。先启动课堂，确保 `.env` 中的教师和学生密码与预置账号一致。小样本需要至少 6 个学生账号，正式压测设置 `SEED_STUDENT_COUNT=200` 并重新启动后端。浏览器脚本从仓库根目录加载 Playwright。首次使用可将依赖装在忽略目录中。
+
+```powershell
+npm install --prefix tools/local playwright
+$env:NODE_PATH = (Resolve-Path tools/local/node_modules).Path
+& ./tools/local/node_modules/.bin/playwright.cmd install chromium
+node tools/smoke-student.mjs
+node tools/smoke-answers.mjs
+node tools/reconcile.mjs --receipts artifacts/sample-classroom.json
+node tools/load-driver.mjs --students 5 --rounds 2
+```
+
+默认入口为 `https://localhost:8443`。学生浏览器脚本可用 `STUDENT_TEST_URL` 指定本机入口。其他脚本使用 `--base`。可用 `CHROMIUM_PATH` 指定已有的 Chromium 浏览器。学生脚本会创建临时课堂，模拟首题请求失败、第二题响应丢失，再检查回执和回放权限。
+
+H 确认两台应用实例、Redis、RabbitMQ 和 MySQL 正常后运行正式压测。每轮等待教师页面显示当前题，所有在线学生并发发起作答，再由一名学生举手。控制器用同一单调时钟记录发起时间和首次覆盖该回执的绘制确认。每轮都记录发起跨度，超过 1 秒、回执缺失或教师页面没有绘制确认时会报错。
+
+```powershell
+node tools/load-driver.mjs --students 200 --rounds 100
+if ($LASTEXITCODE -ne 0) { throw '请先检查本轮失败记录' }
+$report = Get-ChildItem artifacts/load/*-answers.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+node tools/reconcile.mjs --receipts $report.FullName
+```
+
+报告中的 `batches`、`answers`、`hands` 和 `receipts` 是本次测试的原始记录。正式验收要核实 100 个批次、20,000 个唯一答案、100 份举手记录、零缺失和 P99 目标。出现 `error` 时保留部分样本并排查失败步骤。每次对账前先停止该课堂写入，等待 Outbox 追平。
+
 ## 事实对账
 
 `tools/reconcile.mjs` 把「API 看到的」「数据库里存的」「回放读到的」三份表示逐项对齐，对应计划书 10.2 的「答案完整性」「回放一致性」：
@@ -131,13 +158,13 @@ node tools/reconcile.mjs --no-db            # 只做纯 API 对账（不查数�
 | C4 | 本课堂 outbox 无未发布记录 | `status <> 'PUBLISHED'` 计数为 0 |
 | C5 | `/replay` 的 `headSeq` = 实时快照 `throughSeq` | 回放上界与实时一致 |
 | C6 | 学生视角不含他人私有事件，且游标仍推进到上界 | 权限过滤不改变扫描区间（接口文档 5.4） |
-| C7 | 成功回执集合 = 数据库 `answer` 集合 | 答题链路就绪后自动启用，当前 SKIP |
+| C7 | 成功回执集合 = 数据库 `answer` 集合 | 传入 `--receipts`。逐页读取全部轮次和作答，核对 ID、轮次、序号。回执可重复，答案和对应事件须各有一条 |
 
 证据写入 `artifacts/reconcile/<时间戳>-<roomId>.json`；任一检查失败时退出码为 1，可直接接进 CI 或验收脚本。
 
 ## 功能与性能验收交接
 
-H 按项目计划书第十章实现压测；此处不预填“已达标”数据。保存代码提交号、硬件/容器配额、网络条件、原始样本、样本量、失败率、P50/P95/P99 和数据库对账结果。
+H 按项目计划书第十章组织正式压测。保存代码提交号、硬件/容器配额、网络条件、原始样本、样本量、失败率、P50/P95/P99 和数据库对账结果。
 
 核心场景为 200 名学生集中提交；答案至教师绘制 P99 < 1 秒、举手至提示 P99 < 300 毫秒、节点恢复目标 30 秒。这些是计划目标。端到端耗时用同一测量控制器时钟，不直接相减两台未校准电脑的时间。
 
