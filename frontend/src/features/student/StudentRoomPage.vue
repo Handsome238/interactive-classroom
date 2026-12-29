@@ -6,7 +6,7 @@ import { remainingMs } from '../../shared/api/server-clock'
 import type { components } from '../../shared/api/generated'
 import { createRoomSession, type RoomSession } from '../../shared/realtime/room-session'
 import WorkspaceShell from '../../shared/components/WorkspaceShell.vue'
-import { currentUser } from '../../shared/session'
+import { currentUser, STUDENT_DRAFT_PREFIX } from '../../shared/session'
 import InteractionPanel from '../interaction/InteractionPanel.vue'
 import { teacherFailureText } from '../teacher/api/errors'
 import { beginOperation, completeOperation } from '../teacher/api/idempotency'
@@ -48,11 +48,14 @@ const submitted = computed(() => {
 })
 const canSubmit = computed(() => answerable.value && !submitted.value && selected.value.length > 0)
 
-const DRAFT_PREFIX = 'classroom:student:draft:'
+const scope = computed(() => {
+  const user = currentUser.value
+  const id = round.value?.roundId
+  return user && id ? [user.userId, roomId.value, id].join(':') : null
+})
 
 function draftKey(): string | null {
-  const current = round.value
-  return current ? `${DRAFT_PREFIX}${roomId.value}:${current.roundId}` : null
+  return scope.value ? STUDENT_DRAFT_PREFIX + scope.value : null
 }
 
 function readDraft(): string[] {
@@ -86,32 +89,28 @@ watch(selected, ids => {
   } catch {
     // 忽略存储失败
   }
-})
+}, { flush: 'sync' })
 
-const {
-  phase: submitPhase,
-  message: submitMessage,
-  send: sendAnswer,
-  reconcile: reconcileAnswer,
-  reset: resetSubmitter,
-} = createAnswerSubmitter({
-  submit: (optionIds, key) => {
-    const current = round.value
-    if (!current) return Promise.reject(new Error('本轮已不存在'))
-    return request<Answer>(`/rooms/${roomId.value}/rounds/${current.roundId}/answers`, {
-      method: 'POST',
-      body: { selectedOptionIds: optionIds },
-      idempotencyKey: key,
-    })
-  },
-  readMine: async () => {
-    const current = round.value
-    if (!current) return null
-    const page = await request<{ answer: Answer | null }>(
-      `/rooms/${roomId.value}/rounds/${current.roundId}/answers/me`,
-    )
-    return page.answer ?? null
-  },
+// 每次换人、换课堂或换题都创建独立的提交任务，重试和核对始终使用原地址。
+function forRound(id: string, roundId: string) {
+  const path = `/rooms/${id}/rounds/${roundId}/answers`
+  return createAnswerSubmitter({
+    submit: (optionIds, key, signal) => request<Answer>(path, {
+      method: 'POST', body: { selectedOptionIds: optionIds }, idempotencyKey: key, signal,
+    }),
+    readMine: async signal => (await request<{ answer: Answer | null }>(path + '/me', { signal })).answer,
+  })
+}
+
+const submitter = shallowRef<ReturnType<typeof forRound> | null>(null)
+watch(scope, value => {
+  submitter.value?.reset()
+  submitter.value = value && round.value ? forRound(roomId.value, round.value.roundId) : null
+  selected.value = readDraft()
+}, { flush: 'sync' })
+
+watch(submitted, answer => {
+  if (answer) clearDraft()
 })
 
 /** 页面层持有唯一连接；答题区与互动面板共用同一份快照和游标。 */
@@ -134,22 +133,15 @@ open(roomId.value)
 watch(roomId, id => {
   room.value = null
   roundState.value = emptyRoundState
-  selected.value = []
-  resetSubmitter()
   open(id)
-})
-
-// 换到新轮次：清空提交状态，回填本地草稿；已提交时以服务端回执为准。
-watch(() => round.value?.roundId, () => {
-  resetSubmitter()
-  selected.value = readDraft()
-})
+}, { flush: 'sync' })
 
 // 重新连上后先核对：可能上一次提交已经落库，只是响应丢了。
 watch(connection, state => {
   if (state !== 'online' || !round.value || submitted.value) return
-  void reconcileAnswer().then(answer => {
-    if (!answer) return
+  const task = submitter.value
+  void task?.reconcile().then(answer => {
+    if (!answer || task !== submitter.value || answer.roundId !== round.value?.roundId || submitted.value) return
     roundState.value = { ...roundState.value, myAnswer: answer }
     clearDraft()
   })
@@ -159,6 +151,8 @@ watch(connection, state => {
 ticker = window.setInterval(() => { tick.value += 1 }, 500)
 
 onBeforeUnmount(() => {
+  submitter.value?.reset()
+  submitter.value = null
   window.clearInterval(ticker)
   detachSnapshot?.()
   detachEvents?.()
@@ -168,19 +162,21 @@ onBeforeUnmount(() => {
 
 async function submitChoice() {
   const current = round.value
-  if (!current || !canSubmit.value) return
+  const task = submitter.value
+  if (!task || !current || !canSubmit.value || task.phase.value === 'submitting') return
   const operation = beginOperation(
     `${currentUser.value?.userId}:${roomId.value}:${current.roundId}:answer`,
     { selectedOptionIds: selected.value },
   )
-  const answer = await sendAnswer(selected.value, operation.key)
-  if (!answer) return
+  const answer = await task.send(selected.value, operation.key)
+  if (!answer || task !== submitter.value || answer.roundId !== current.roundId) return
   completeOperation(operation)
-  roundState.value = { ...roundState.value, myAnswer: answer }
+  if (!submitted.value) roundState.value = { ...roundState.value, myAnswer: answer }
   clearDraft()
 }
 
 function closed(code: number) {
+  submitter.value?.reset()
   if (code === 4401) {
     currentUser.value = null
     void router.replace('/login')
@@ -192,6 +188,7 @@ function closed(code: number) {
 async function leave() {
   if (busy.value) return
   const operation = beginOperation(`${currentUser.value?.userId}:${roomId.value}:leave`, null)
+  submitter.value?.reset()
   busy.value = true
   error.value = ''
   try {
@@ -229,10 +226,10 @@ async function leave() {
       :selected="submitted ? submitted.selectedOptionIds : selected"
       :remaining="remaining"
       :submitted="submitted"
-      :disabled="!answerable"
-      :phase="submitPhase"
+      :disabled="busy || !answerable || submitter?.phase.value === 'submitting'"
+      :phase="submitter?.phase.value ?? 'idle'"
       :can-submit="canSubmit"
-      :message="submitMessage"
+      :message="submitter?.message.value ?? ''"
       @select="selected = $event"
       @submit="submitChoice"
     />

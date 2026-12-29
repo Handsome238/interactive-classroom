@@ -102,3 +102,44 @@ describe('answer submit', () => {
     expect(classifySubmissionFailure(failure('RATE_LIMITED', 429)).terminal).toBe(false)
   })
 })
+
+describe('跨轮作答保护', () => {
+  it('切题中止旧重试，新题可立即提交，旧任务不能覆盖新状态', async () => {
+    let resume!: () => void
+    const sleep = vi.fn(() => new Promise<void>(resolve => { resume = resolve }))
+    const submit = vi.fn().mockRejectedValueOnce(failure('UNAVAILABLE', 503)).mockResolvedValue(answer)
+    const readMine = vi.fn()
+    const task = submitter({ sleep, submit, readMine })
+    const old = task.send(['opt_b'], 'old')
+    await vi.waitFor(() => expect(sleep).toHaveBeenCalled())
+    task.reset()
+    expect(submit.mock.calls[0][2].aborted).toBe(true)
+    expect(await task.send(['opt_a'], 'new')).toEqual(answer)
+    resume()
+    expect(await old).toBeNull()
+    expect(readMine).not.toHaveBeenCalled()
+    expect(submit).toHaveBeenCalledTimes(2)
+    expect(task.phase.value).toBe('submitted')
+  })
+
+  it('离开页面后忽略已在途的回执和查询', async () => {
+    const task = submitter({ readMine: async () => answer })
+    const send = task.send(['opt_a'], 'old')
+    const read = task.reconcile()
+    task.reset()
+    expect(await Promise.all([send, read])).toEqual([null, null])
+    expect(task.phase.value).toBe('idle')
+  })
+
+  it('按 Retry-After 等待并使用点击时的选项', async () => {
+    const submit = vi.fn().mockRejectedValueOnce(new ApiFailure(429, 'RATE_LIMITED', '', undefined, '1'))
+      .mockResolvedValue(answer)
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const ids = ['opt_a']
+    const pending = submitter({ submit, sleep }).send(ids, 'key')
+    ids[0] = 'opt_b'
+    await pending
+    expect(sleep).toHaveBeenCalledWith(1000)
+    expect(submit.mock.calls[1][0]).toEqual(['opt_a'])
+  })
+})

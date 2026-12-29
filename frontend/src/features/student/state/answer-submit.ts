@@ -79,8 +79,8 @@ export type AnswerSubmitter = {
  * 「不让一次网络重试变成第二次作答」的实现方式。
  */
 export function createAnswerSubmitter(deps: {
-  submit: (optionIds: string[], key: string) => Promise<Answer>
-  readMine: () => Promise<Answer | null>
+  submit: (optionIds: string[], key: string, signal: AbortSignal) => Promise<Answer>
+  readMine: (signal: AbortSignal) => Promise<Answer | null>
   sleep?: (ms: number) => Promise<void>
   attempts?: number
 }): AnswerSubmitter {
@@ -88,11 +88,14 @@ export function createAnswerSubmitter(deps: {
   const message = ref('')
   const sleep = deps.sleep ?? (ms => new Promise<void>(resolve => { window.setTimeout(resolve, ms) }))
   const attempts = deps.attempts ?? 6
+  let controller = new AbortController()
   let inFlight = false
 
   async function reconcile(): Promise<Answer | null> {
+    const { signal } = controller
     try {
-      return await deps.readMine()
+      const answer = await deps.readMine(signal)
+      return signal.aborted ? null : answer
     } catch {
       // 核对失败不改状态：网络仍然不通时继续按原状态展示。
       return null
@@ -101,6 +104,8 @@ export function createAnswerSubmitter(deps: {
 
   async function send(optionIds: string[], key: string): Promise<Answer | null> {
     if (inFlight || optionIds.length === 0) return null
+    const { signal } = controller
+    const selected = [...optionIds]
     inFlight = true
     phase.value = 'submitting'
     message.value = ''
@@ -108,16 +113,20 @@ export function createAnswerSubmitter(deps: {
     try {
       for (let attempt = 0; attempt < attempts; attempt++) {
         try {
-          const answer = await deps.submit(optionIds, key)
+          const answer = await deps.submit(selected, key, signal)
+          if (signal.aborted) return null
+          message.value = ''
           phase.value = 'submitted'
           return answer
         } catch (error) {
+          if (signal.aborted) return null
           const outcome = classifySubmissionFailure(error)
           message.value = outcome.message
           if (outcome.terminal) {
             phase.value = outcome.phase
             if (outcome.reconcile) {
               const found = await reconcile()
+              if (signal.aborted) return null
               if (found) {
                 phase.value = 'submitted'
                 return found
@@ -129,8 +138,12 @@ export function createAnswerSubmitter(deps: {
             phase.value = 'idle'
             return null
           }
-          await sleep(backoffDelay(attempt))
+          const seconds = error instanceof ApiFailure ? Number(error.retryAfter) : 0
+          const delay = Number.isFinite(seconds) ? Math.min(seconds * 1000, 2147483647) : 0
+          await sleep(Math.max(backoffDelay(attempt), delay))
+          if (signal.aborted) return null
           const found = await reconcile()
+          if (signal.aborted) return null
           if (found) {
             phase.value = 'submitted'
             message.value = ''
@@ -141,7 +154,7 @@ export function createAnswerSubmitter(deps: {
       phase.value = 'idle'
       return null
     } finally {
-      inFlight = false
+      if (!signal.aborted) inFlight = false
     }
   }
 
@@ -151,6 +164,9 @@ export function createAnswerSubmitter(deps: {
     send,
     reconcile,
     reset() {
+      controller.abort()
+      controller = new AbortController()
+      inFlight = false
       phase.value = 'idle'
       message.value = ''
     },
