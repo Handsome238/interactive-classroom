@@ -166,3 +166,30 @@ node tools/metrics-snapshot.mjs
    - 记录客户端在 `app-b` 收到 `subscribed` 并追平至 `classroom_writer.last_seq` 且页面状态一致的时刻 `T_recover`，确认 `T_recover - T_fault < 30s`；
    - 在 `app-b` 调用 `API-22`、`API-30`、`API-41` 核对原 `answerId` 存在、无重复事件、轮次与统计 `throughSeq >= S1`；
    - 重启 `app-a`（`powershell -File tools/fault-app.ps1 -Instance app-a -Action start`），待 `healthyAppInstances = 2` 后复查 `outbox` 未发布为 `0` 且 `node tools/reconcile.mjs` 通过。
+
+---
+
+## 五、保留窗口外旧游标恢复闭环与物理清理前确认口径（供 A / C / G 对齐）
+
+对应 [2026-12-30 功能联调记录](a-integration-2026-12-30.md#后续验收) 第 4 项（当前**未启用**物理清理作业，仅提前在真实 MySQL 8 验证保留窗口外的恢复行为并明确三方对齐口径）。
+
+### 5.1 固定序号真实 MySQL 8 自测（序号 1～8）
+
+- 测试入口：`RealtimeSelfTestIT.retentionWindowExpiredCursorTriggers4408AndRecoversViaSnapshotAndReplay`
+- 复跑命令：`cd backend; .\mvnw.cmd -B -ntp -Pintegration verify "-Dit.test=RealtimeSelfTestIT"`
+
+| 阶段 | 数据库状态 | 触发动作 | 预期结果 |
+|---|---|---|---|
+| 建基线 | 写入 `#1 ROOM_STARTED`、`#2/#3 ROOM_UPDATED`；生成 G 历史快照 `through_seq=3`；再写 `#4 ROUND_OPENED(r1)`、`#5 s1 作答`、`#6 s2 作答` | 保持一条已订阅于 `afterSeq="1"` 的滞后连接 `lagging` | `classroom_writer.last_seq=6`，快照 `3` 已落库，且当前轮次 `ROUND_OPENED(#4)` 留在保留窗口内 |
+| 裁剪 `<= 3` | 删除 `room_seq <= 3` 的 `outbox` 与 `room_event`（`earliestAvailable=4`） | 唤醒滞后连接 `lagging`；另用新连接发 `subscribe(afterSeq="0")` 与 `"2"` | 滞后扫描与新订阅均下发 `sync.required(reason="CURSOR_EXPIRED", snapshotUrl="/api/v1/rooms/<roomId>/snapshot")` 并以 **`4408`** 关闭 |
+| 实时恢复 | 同上（`earliestAvailable=4`, `last_seq=6`） | 客户端按 `snapshotUrl` 重读真实 `API-22` 快照（得 `throughSeq="6"`、`activeRound=r1`、`myAnswer.isCorrect=null`），新连 WS 发 `subscribe(afterSeq="6")`，再追加 `#7 ROUND_CLOSED`、`#8 ROUND_REVEALED` | 续订成功（`headSeq="6"`），后续收到 `fromSeq="6", throughSeq="8", events=[#7, #8]`，零重复零缺失，公布后可见标准答案 `["a"]`，`ack("8")` 通过 |
+| 回放边界 | 同上（`earliestAvailable=4`, `last_seq=8`） | 依次查 `API-42`、`API-43(atSeq=2/3)`、`API-41(afterSeq=2/3)` | `API-42` 返回 `firstSeq="4", headSeq="8"`；`atSeq=2` 与 `afterSeq=2` 同步返回 **`410 CURSOR_EXPIRED`**；从边界快照 `3` 接 `API-41(afterSeq=3, untilSeq=8)` 正常补齐 `#4/#5/#7/#8` 至 `scannedThroughSeq="8"` |
+| 全裁剪边界 | 先生成快照 `through_seq=8`，再删除全部 `room_event`（`earliestAvailable=null`, `last_seq=8`） | 分别用 `afterSeq="7"` 与 `afterSeq="8"` 查 `API-41` 和 WS `subscribe` | `afterSeq="7"` 触发 `410` / WS `4408`；`afterSeq="8"` 返回空页（`scannedThroughSeq="8", hasMore=false`）且 WS 正常订阅不报错 |
+
+### 5.2 启用物理清理前 A / B / C / G 需共同确认的 5 条规则（含本次实测发现）
+
+1. **快照先于删除**：物理清理删除 `room_seq <= K` 的 `room_event`（及关联 `outbox`）前，必须确认 `outbox` 对应记录已 `PUBLISHED` 且存在覆盖边界的 `room_snapshot(through_seq = K)`；不得删除 `classroom_writer` 协调行。
+2. **重要实测发现——当前轮次的 `ROUND_OPENED` 事件不可被越界清理**：`RoundViews.latestPublishedId`（供 `API-22` 实时快照和 `stats.updated` 推送共用）通过查询 `room_event WHERE event_type='ROUND_OPENED'` 定位最新已发布轮次。本轮实测证实，若物理清理删除了当前最新轮次的 `ROUND_OPENED` 行，`API-22` 会返回 `activeRound=null` 与 `myAnswer=null`。因此启用物理清理前必须二选一：**（a）清理上界严格不越过当前最新 `ROUND_OPENED` 的 `room_seq`（活跃课堂只清理旧轮次之前），或（b）在 `question_round` 增加持久化的 `opened_seq` 列供 `RoundViews` 读取**。
+3. **统一过期阈值**：保留窗口下界为 `earliest = MIN(room_seq)`（若 `room_event` 全部清理且 `last_seq > 0`，C 侧按 `last_seq + 1` 判定）。C 的 `API-41` 与 WS `/ws/v1` 对 `afterSeq < earliest - 1` 统一返回过期（HTTP `410` / WS `4408`），`afterSeq >= earliest - 1` 放行。
+4. **回放端点与 `atSeq=0` 边界**：当 `room_seq <= K` 被裁剪后，`API-43` 对 `0 < atSeq < earliest - 1` 已返回 `410 CURSOR_EXPIRED`，但对 `atSeq = 0` 目前仍返回初始快照 0（随后跟进 `API-41?afterSeq=0` 会返回 `410`）；另外全裁剪清空 `room_event` 时 `API-42.firstSeq` 会回退为 `"0"`。正式启用物理清理前，建议 A/C/G 明确是否将已裁剪课堂的 `API-42.firstSeq` 与 `API-43(atSeq=0)` 同步收敛到有效快照基线 `K`。
+5. **当前部署保持关闭**：在四方确认上述边界前不启用自动物理删除任务，演示周期内保留全部课堂事件（符合计划书 90 天默认保留口径）。

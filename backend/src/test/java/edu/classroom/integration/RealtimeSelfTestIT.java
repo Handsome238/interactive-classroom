@@ -27,6 +27,7 @@ import edu.classroom.realtime.application.RtcSignalingRelay;
 import edu.classroom.realtime.domain.GatewaySession;
 import edu.classroom.realtime.domain.WireEnvelope;
 import edu.classroom.realtime.persistence.RoomEventRepository;
+import edu.classroom.replay.ReplaySnapshotService;
 import edu.classroom.shared.event.EventAppender;
 import edu.classroom.shared.event.EventType;
 import edu.classroom.shared.transaction.ClassroomWriter;
@@ -63,6 +64,7 @@ class RealtimeSelfTestIT extends ClassroomIntegrationSupport {
     @Autowired RoomEventRepository roomEvents;
     @Autowired EventCatchupService catchup;
     @Autowired RoundStatisticsProvider statisticsProvider;
+    @Autowired ReplaySnapshotService replaySnapshots;
     @Autowired EventAppender appender;
     @Autowired ClassroomWriter writer;
 
@@ -344,6 +346,171 @@ class RealtimeSelfTestIT extends ClassroomIntegrationSupport {
             assertThat(afterReveal.path("correctCount").asInt()).isEqualTo(2);
         }
         assertThat(messages(studentClient, "stats.updated")).isEmpty();
+    }
+
+    /**
+     * 保留窗口外旧游标恢复闭环（对应 2026-12-30 联调后续验收第 4 项）：
+     * - 序号 1 ROOM_STARTED，2/3 ROOM_UPDATED（生成基线快照 through_seq=3），
+     *   4 ROUND_OPENED（r1，确保清理窗口不越过当前轮次开题事件），5 s1 作答，6 s2 作答；
+     * - 模拟物理清理前置条件：先落 through_seq=3 历史快照，再裁剪 room_seq<=3 的早期事件（earliest=4）；
+     * - 校验：
+     *   1) 已订阅滞后连接（afterSeq=1）与新连接（afterSeq=0/2）均下发 sync.required(CURSOR_EXPIRED) 并关闭 4408；
+     *   2) 客户端按 snapshotUrl 重读真实 API-22 快照（throughSeq=6，activeRound=r1 与 myAnswer 完整恢复）后，
+     *      以新连接 subscribe(afterSeq=6) 续订，继续收到 #7 ROUND_CLOSED、#8 ROUND_REVEALED 且不丢不重；
+     *   3) 回放链路 API-42 报告 firstSeq=4，API-43(atSeq=2) 与 API-41(afterSeq=2) 同步返回 410 CURSOR_EXPIRED，
+     *      而从有效基线快照 API-43(atSeq=3 -> snapshotSeq=3) 接 API-41(afterSeq=3 -> 4..8) 恢复成功；
+     *   4) 落 through_seq=8 快照并裁剪全部 room_event（earliestAvailable=null）后，afterSeq=7 触发 410/4408，
+     *      afterSeq=8 在 API-41 与 WS 均正常返回空页/订阅不报错。
+     */
+    @Test
+    void retentionWindowExpiredCursorTriggers4408AndRecoversViaSnapshotAndReplay() throws Exception {
+        String roomId = createRoom(5).path("roomId").asText();
+        member(roomId, student, "JOINED");
+        member(roomId, otherStudent, "JOINED");
+        JsonNode started = data(write(HttpMethod.POST, "/rooms/" + roomId + "/start", teacher,
+                Map.of("expectedVersion", 1), UUID.randomUUID()).andExpect(status().isOk()));
+        assertThat(seq(roomId)).isEqualTo(1);
+
+        // 一个已订阅并停留在序号 1 的滞后连接（在后续事件写入与裁剪前未收到唤醒）。
+        var lagging = connect(student);
+        command(lagging, "subscribe", roomId, Map.of("afterSeq", "1"));
+        assertThat(messages(lagging, "subscribed")).singleElement()
+                .satisfies(reply -> assertThat(reply.at("/payload/headSeq").asText()).isEqualTo("1"));
+
+        appendRoomUpdated(roomId, started);
+        appendRoomUpdated(roomId, started);
+        assertThat(seq(roomId)).isEqualTo(3);
+
+        // 先落地覆盖清理边界的基线快照（through_seq=3），再开题并作答（4..6），保留当前轮次 ROUND_OPENED(4) 在窗口内。
+        assertThat(replaySnapshots.generate(UUID.fromString(roomId))).isTrue();
+        String kp = fixtures.knowledgePoint(teacher.userId(), "保留窗口恢复");
+        String q = fixtures.question(teacher.userId(), kp, "旧游标恢复样例题", "2026-12-30 09:00:00");
+        String roundId = fixtures.round(roomId, q, List.of(student.userId(), otherStudent.userId()), null);
+        fixtures.open(roomId, roundId);
+        fixtures.answer(roomId, roundId, student.userId(), List.of("a"), true);
+        fixtures.answer(roomId, roundId, otherStudent.userId(), List.of("b"), false);
+        assertThat(seq(roomId)).isEqualTo(6);
+
+        // 模拟物理清理：删除 room_seq<=3（保留 through_seq=3 快照，earliestAvailable 变为 4）。
+        jdbc.update("DELETE o FROM outbox o JOIN room_event e ON e.event_id=o.event_id WHERE e.room_id=? AND e.room_seq<=3", roomId);
+        jdbc.update("DELETE FROM room_event WHERE room_id=? AND room_seq<=3", roomId);
+
+        // 1a) 已订阅但游标滞后于保留窗口的旧连接被唤醒时 -> scanNextBatch 触发 sync.required(CURSOR_EXPIRED) + 4408。
+        dispatcher.wakeup(roomId, "6");
+        executor.drain();
+        assertThat(messages(lagging, "sync.required")).singleElement().satisfies(sync -> {
+            assertThat(sync.at("/payload/reason").asText()).isEqualTo("CURSOR_EXPIRED");
+            assertThat(sync.at("/payload/snapshotUrl").asText()).isEqualTo("/api/v1/rooms/" + roomId + "/snapshot");
+        });
+        assertThat(lagging.closed.get()).isNotNull();
+        assertThat(lagging.closed.get().getCode()).isEqualTo(4408);
+
+        // 1b) 新连接携带过期游标 afterSeq=0 / afterSeq=2 发起 WS subscribe -> sync.required(CURSOR_EXPIRED) + 4408。
+        for (String expiredAfter : List.of("0", "2")) {
+            var stale = connect(student);
+            command(stale, "subscribe", roomId, Map.of("afterSeq", expiredAfter));
+            assertThat(messages(stale, "sync.required")).singleElement().satisfies(sync -> {
+                assertThat(sync.at("/payload/reason").asText()).isEqualTo("CURSOR_EXPIRED");
+                assertThat(sync.at("/payload/snapshotUrl").asText()).isEqualTo("/api/v1/rooms/" + roomId + "/snapshot");
+            });
+            assertThat(stale.closed.get()).isNotNull();
+            assertThat(stale.closed.get().getCode()).isEqualTo(4408);
+        }
+
+        // 2) 客户端按 snapshotUrl 重读真实 API-22 快照（当前轮次与本人作答完整恢复），再以 throughSeq=6 重连追齐 7、8。
+        JsonNode snapshot = data(mvc.perform(get("/api/v1/rooms/" + roomId + "/snapshot").with(as(student)))
+                .andExpect(status().isOk()));
+        assertThat(snapshot.path("throughSeq").asText()).isEqualTo("6");
+        assertThat(snapshot.at("/room/joinCode").isNull()).isTrue();
+        assertThat(snapshot.at("/activeRound/roundId").asText()).isEqualTo(roundId);
+        assertThat(snapshot.at("/activeRound/solution").isNull()).isTrue();
+        assertThat(snapshot.at("/myAnswer/isCorrect").isNull()).isTrue();
+
+        var recovered = connect(student);
+        command(recovered, "subscribe", roomId, Map.of("afterSeq", snapshot.path("throughSeq").asText()));
+        assertThat(messages(recovered, "subscribed")).singleElement()
+                .satisfies(reply -> assertThat(reply.at("/payload/headSeq").asText()).isEqualTo("6"));
+        assertThat(messages(recovered, "events.batch")).isEmpty();
+
+        fixtures.close(roomId, roundId);
+        fixtures.reveal(roomId, roundId);
+        assertThat(seq(roomId)).isEqualTo(8);
+        dispatcher.wakeup(roomId, "8");
+        executor.drain();
+
+        assertThat(messages(recovered, "events.batch")).singleElement().satisfies(batch -> {
+            assertThat(batch.at("/payload/fromSeq").asText()).isEqualTo("6");
+            assertThat(batch.at("/payload/throughSeq").asText()).isEqualTo("8");
+            assertThat(batch.at("/payload/events")).hasSize(2);
+            assertThat(batch.at("/payload/events/0/roomSeq").asText()).isEqualTo("7");
+            assertThat(batch.at("/payload/events/0/type").asText()).isEqualTo("ROUND_CLOSED");
+            assertThat(batch.at("/payload/events/1/roomSeq").asText()).isEqualTo("8");
+            assertThat(batch.at("/payload/events/1/type").asText()).isEqualTo("ROUND_REVEALED");
+            assertThat(batch.at("/payload/events/1/payload/solution/correctOptionIds/0").asText()).isEqualTo("a");
+        });
+        command(recovered, "ack", roomId, Map.of("throughSeq", "8"));
+        assertThat(last(recovered).path("type").asText()).isEqualTo("command.ack");
+        assertThat(recovered.closed.get()).isNull();
+
+        // 3) 回放链路（G API-42/43 + C API-41）保留窗口边界一致性：
+        //    firstSeq=4，atSeq=2 / afterSeq=2 均返回 410 CURSOR_EXPIRED；从边界快照 3 补齐 4..8 完整可用。
+        JsonNode manifest = data(mvc.perform(get("/api/v1/rooms/" + roomId + "/replay").with(as(student)))
+                .andExpect(status().isOk()));
+        assertThat(manifest.path("firstSeq").asText()).isEqualTo("4");
+        assertThat(manifest.path("headSeq").asText()).isEqualTo("8");
+
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/replay/snapshot").with(as(student)).param("atSeq", "2"))
+                .andExpect(status().isGone());
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/events").with(as(student)).param("afterSeq", "2"))
+                .andExpect(status().isGone());
+
+        JsonNode baselineSnapshot = data(mvc.perform(get("/api/v1/rooms/" + roomId + "/replay/snapshot")
+                        .with(as(student)).param("atSeq", "3"))
+                .andExpect(status().isOk()));
+        assertThat(baselineSnapshot.path("snapshotSeq").asText()).isEqualTo("3");
+
+        JsonNode tailEvents = data(mvc.perform(get("/api/v1/rooms/" + roomId + "/events")
+                        .with(as(student)).param("afterSeq", baselineSnapshot.path("snapshotSeq").asText())
+                        .param("untilSeq", manifest.path("headSeq").asText()))
+                .andExpect(status().isOk()));
+        assertThat(tailEvents.path("scannedThroughSeq").asText()).isEqualTo("8");
+        assertThat(tailEvents.path("hasMore").asBoolean()).isFalse();
+        assertThat(tailEvents.path("events")).hasSize(4);
+        assertThat(tailEvents.at("/events/0/roomSeq").asText()).isEqualTo("4");
+        assertThat(tailEvents.at("/events/0/type").asText()).isEqualTo("ROUND_OPENED");
+        assertThat(tailEvents.at("/events/1/roomSeq").asText()).isEqualTo("5");
+        assertThat(tailEvents.at("/events/1/type").asText()).isEqualTo("ANSWER_ACCEPTED");
+        assertThat(tailEvents.at("/events/1/payload/answer/isCorrect").isNull()).isTrue();
+        assertThat(tailEvents.at("/events/2/roomSeq").asText()).isEqualTo("7");
+        assertThat(tailEvents.at("/events/3/roomSeq").asText()).isEqualTo("8");
+
+        // 4) 极端边界：落 through_seq=8 快照后裁剪全部 room_event（earliestAvailable=null），
+        //    旧游标 afterSeq=7 在 WS 与 API-41 均触发过期，当前基线 afterSeq=8 仍可正常订阅与返回空页。
+        assertThat(replaySnapshots.generate(UUID.fromString(roomId))).isTrue();
+        jdbc.update("DELETE o FROM outbox o JOIN room_event e ON e.event_id=o.event_id WHERE e.room_id=?", roomId);
+        jdbc.update("DELETE FROM room_event WHERE room_id=?", roomId);
+
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/events").with(as(student)).param("afterSeq", "7"))
+                .andExpect(status().isGone());
+        var emptyRoomStale = connect(student);
+        command(emptyRoomStale, "subscribe", roomId, Map.of("afterSeq", "7"));
+        assertThat(messages(emptyRoomStale, "sync.required")).singleElement()
+                .satisfies(sync -> assertThat(sync.at("/payload/reason").asText()).isEqualTo("CURSOR_EXPIRED"));
+        assertThat(emptyRoomStale.closed.get().getCode()).isEqualTo(4408);
+
+        JsonNode atHead = data(mvc.perform(get("/api/v1/rooms/" + roomId + "/events")
+                        .with(as(student)).param("afterSeq", "8"))
+                .andExpect(status().isOk()));
+        assertThat(atHead.path("events")).isEmpty();
+        assertThat(atHead.path("scannedThroughSeq").asText()).isEqualTo("8");
+        assertThat(atHead.path("headSeq").asText()).isEqualTo("8");
+        assertThat(atHead.path("hasMore").asBoolean()).isFalse();
+
+        var atHeadWs = connect(student);
+        command(atHeadWs, "subscribe", roomId, Map.of("afterSeq", "8"));
+        assertThat(messages(atHeadWs, "subscribed")).singleElement()
+                .satisfies(reply -> assertThat(reply.at("/payload/headSeq").asText()).isEqualTo("8"));
+        assertThat(atHeadWs.closed.get()).isNull();
     }
 
     private void appendRoomUpdated(String roomId, JsonNode roomJson) {
