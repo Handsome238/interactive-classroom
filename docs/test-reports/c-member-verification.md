@@ -60,7 +60,7 @@
 | 评审 C-01 / C-02 / C-03 | `RoomWebSocketHandlerTest`（3301 条并发确认）、`PresenceRabbitListenerTest` + `RealtimeConfigurationTest`（RabbitMQ 4 durable 拓扑）+ `tools/smoke-realtime.mjs`、`RealtimeMySqlIT` 连续两轮重复运行隔离 |
 | 12-14 阻塞清单 C-P0 / C-P1 | `RoomWakeupDispatcherTest`（3 项新增并发窗口回归）+ `RoomWebSocketHandlerTest`（重连追齐至 5 及重复通知/空页/`4408` 续订游标单调回归）；保持锁外回调，无锁顺序反转 |
 | 12-18 联调清单 C1 / C2 | `RealtimeSelfTestIT`（真实 MySQL 8 固定序号 1～40 校验空可见页、重复唤醒不重复计数、`4408` 后重读真实 `API-22` 快照续订；固定序号 1～7 校验真实 B `RoundStatisticsProviderAdapter` 100ms 合并推送与 `API-31` 对账）+ [C 模块自测与演练步骤](c-realtime-selftest-and-drill.md)（含交给 H 的待发查询与消息中断/跨节点恢复步骤） |
-| 12-30 后续验收第 4 项（保留窗口恢复） | `RealtimeSelfTestIT.retentionWindowExpiredCursorTriggers4408AndRecoversViaSnapshotAndReplay`（裁剪早期事件后滞后扫描与新订阅均触发 `4408 CURSOR_EXPIRED`、重读真实 `API-22` 快照续订追齐新事件、回放 `API-42/43/41` 边界对齐、以及全量裁剪到快照基线验证）+ [物理清理前确认口径](c-realtime-selftest-and-drill.md#五保留窗口外旧游标恢复闭环与物理清理前确认口径供-a--c--g-对齐) |
+| 12-30 后续验收第 4 项（保留窗口恢复与策略定版） | `RealtimeSelfTestIT.retentionWindowExpiredCursorTriggers4408AndRecoversViaSnapshotAndReplay`（裁剪早期事件后滞后扫描与新订阅均触发 `4408 CURSOR_EXPIRED`、重读真实 `API-22` 快照续订追齐新事件、回放 `API-42/43/41` 边界对齐、以及全量裁剪到快照基线验证）+ [历史事件保留与未来物理清理策略（已定版）](c-realtime-selftest-and-drill.md#五保留窗口外旧游标恢复闭环与历史事件保留策略已定版)（验收期关闭自动物理删除，沿用 90 天保留口径并固化未来清理硬约束） |
 
 ## 双实例实时冒烟与契约检查
 
