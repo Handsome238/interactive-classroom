@@ -1,3 +1,4 @@
+import { installTestMicrophone } from './browser-session.mjs'
 import {createSocket} from 'node:dgram'
 // 仅为回环测试提供 STUN Binding 响应，不模拟业务 API 或 TURN。
 const stun=createSocket('udp4')
@@ -22,7 +23,10 @@ import { randomUUID } from 'node:crypto'
 const {chromium,request} = createRequire(import.meta.url)('playwright')
 const url = process.env.E_TEST_URL
 if (!url || !['localhost','127.0.0.1'].includes(new URL(url).hostname)) throw Error('仅在本机独立演示环境运行')
-const browser = await chromium.launch({channel:'chrome', headless:true, args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+const browser = await chromium.launch({
+  ...(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {channel:'chrome'}),
+  args:['--allow-loopback-in-peer-connection','--autoplay-policy=no-user-gesture-required']
+})
 const errors = []
 import { trackTeacherPaints } from './teacher-paints.mjs'
 let paint
@@ -76,12 +80,6 @@ async function checkReverse(t,s,paint) {
     }
     await route.fulfill({response})
   }
-  const readSeq=[]
-  const observe=req=>{
-    const url=new URL(req.url())
-    if(url.pathname==='/api/v1'+rounds+'/'+a.roundId+'/statistics') readSeq.push(url.searchParams.get('minSeq'))
-  }
-  t.on('request',observe)
   await t.route(pattern,delay)
   let start,first,receipt,timeout
   try {
@@ -101,7 +99,6 @@ async function checkReverse(t,s,paint) {
   assert.equal(receipt.roundId,a.roundId)
   assert.equal(receipt.isCorrect,null)
   await t.locator('[data-stat-round="'+a.roundId+'"][data-submitted="1"]').waitFor()
-  t.off('request',observe)
   await t.unroute(pattern,delay)
   const snapshot=await api(t,room+'/snapshot')
   const stats=await api(t,rounds+'/'+a.roundId+'/statistics?minSeq='+receipt.roomSeq)
@@ -118,13 +115,12 @@ async function checkReverse(t,s,paint) {
   const match=paint(roomId,receipt,start)
   assert.ok(match,'未收到作答绘制确认')
   console.log('ANSWER_RENDER',JSON.stringify(match))
+  // 页面能通过 HTTP 补读恢复，但缺失的实时推送仍应让联调失败。
+  await t.waitForFunction(({ roundId, seq }) => window.statsFrames.some(frame =>
+    frame.roundId === roundId && frame.submittedCount === 1 && BigInt(frame.throughSeq) >= BigInt(seq)
+  ), { roundId: a.roundId, seq: receipt.roomSeq })
   const wire=await t.evaluate(()=>window.statsFrames)
   console.log('WS stats.updated',wire.map(v=>[v.roundId,v.submittedCount,v.throughSeq]))
-  if (!wire.some(v=>v.roundId===a.roundId && v.submittedCount===1 && BigInt(v.throughSeq)>=BigInt(receipt.roomSeq))) {
-    console.warn('B3/C2 待核查：未收到覆盖甲题回执的正确推送，E1 单独验证页面补读')
-    assert.ok(readSeq.includes(receipt.roomSeq),'缺少教师页按首份回执序号补读统计的请求')
-    console.log('PASS teacher API-31 minSeq',readSeq)
-  }
   await t.evaluate(({old,roomId})=>{
     window.testSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
       v:1,type:'stats.updated',roomId,payload:old
@@ -161,6 +157,7 @@ const click = (page,name) => page.getByRole('button',{name,exact:true}).click()
 const see = (page,text) => page.getByText(text,{exact:false}).first().waitFor()
 const login = async (user,password) => {
   const page = await browser.newPage()
+  await page.addInitScript(installTestMicrophone)
   if(user.startsWith('teacher')) paint=await trackTeacherPaints(page)
   page.setDefaultTimeout(12000)
   await page.addInitScript(() => {

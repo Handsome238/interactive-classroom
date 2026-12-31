@@ -8,7 +8,7 @@ const { chromium } = createRequire(import.meta.url)('playwright')
 const url = process.env.E_TEST_URL
 assert.ok(url && ['localhost','127.0.0.1'].includes(new URL(url).hostname))
 assert.ok(process.env.SEED_TEACHER_PASSWORD && process.env.SEED_STUDENT_PASSWORD)
-const browser = await chromium.launch({channel:'chrome'})
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {channel:'chrome'})
 const tag = randomUUID().slice(0,8)
 const errors = []
 

@@ -1,4 +1,5 @@
 // 仅在本机演示环境运行。创建独立课堂，真实切题，浏览器拦截首个 POST 模拟服务不可用。
+import { login } from './browser-session.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -12,22 +13,6 @@ assert.ok(SEED_TEACHER_PASSWORD && SEED_STUDENT_PASSWORD, '缺少演示账号密
 const { chromium } = createRequire(import.meta.url)('playwright')
 const browser = await chromium.launch({ executablePath: CHROMIUM_PATH || undefined })
 const context = () => browser.newContext({ baseURL, ignoreHTTPSErrors: true })
-
-async function login(client, username, password) {
-  const csrf = await (await client.request.get('/api/v1/auth/csrf')).json()
-  let token = csrf.data.csrfToken
-  async function api(path, body, method = body ? 'POST' : 'GET') {
-    const response = await client.request.fetch('/api/v1' + path, {
-      method, data: body, headers: { 'X-CSRF-Token': token, 'Idempotency-Key': randomUUID() }
-    })
-    const json = await response.json()
-    assert.equal(json.code, 'OK', path + ' ' + json.code)
-    return json.data
-  }
-  const session = await api('/auth/login', { username, password })
-  token = session.csrfToken
-  return { api, user: session.user }
-}
 
 try {
   const { api: teacher } = await login(await context(), 'teacher01', SEED_TEACHER_PASSWORD)
