@@ -127,7 +127,24 @@ node tools/reconcile.mjs --receipts artifacts/sample-classroom.json
 node tools/load-driver.mjs --students 5 --rounds 2
 ```
 
-默认入口为 `https://localhost:8443`。学生浏览器脚本可用 `STUDENT_TEST_URL` 指定本机入口。其他脚本使用 `--base`。可用 `CHROMIUM_PATH` 指定已有的 Chromium 浏览器。学生脚本会创建临时课堂，模拟首题请求失败、第二题响应丢失，再检查回执和回放权限。
+本机默认入口为 `https://localhost:8443`。可用 `CHROMIUM_PATH` 指定浏览器程序。学生脚本接受 `STUDENT_TEST_URL`，会模拟首题请求失败、第二题响应丢失，再检查回执和回放权限。答题和负载脚本使用 `--base`。
+
+### 师生连麦与回放
+
+沿用上面的 Playwright 环境，先在本机独立测试库准备演示账号，设置 `SEED_TEACHER_PASSWORD` 和 `SEED_STUDENT_PASSWORD`。教师脚本至少需要 25 名学生账号，六人回放至少需要 6 名。入口需允许浏览器使用麦克风，使用本机 HTTP 或受信任的 HTTPS 地址。
+
+```powershell
+$env:AUDIO_TEST_URL = "https://localhost:8443"
+$env:E_TEST_URL = $env:AUDIO_TEST_URL
+node tools/smoke-audio.mjs
+node tools/smoke-teacher.mjs
+node tools/smoke-teacher-replay.mjs
+```
+
+- 连麦脚本需要可用的 TURN 地址和临时凭据。脚本向两个独立的浏览器会话注入测试音轨，检查直连和强制中继时双方收到的音频数据，重建学生端信令连接后再检查一次。拒绝麦克风和一直不处理授权都应转为文字并保留原通话。脚本不录音。
+- 教师脚本检查逆序开题、统计、举手、成员分页和重连。回放脚本要求打开历史快照调度，逐个比对从初始状态重建和从中途快照继续播放的结果。
+
+### 正式压测
 
 H 确认两台应用实例、Redis、RabbitMQ 和 MySQL 正常后运行正式压测。每轮等待教师页面显示当前题，所有在线学生并发发起作答，再由一名学生举手。控制器用同一单调时钟记录发起时间和首次覆盖该回执的绘制确认。每轮都记录发起跨度，超过 1 秒、回执缺失或教师页面没有绘制确认时会报错。
 
