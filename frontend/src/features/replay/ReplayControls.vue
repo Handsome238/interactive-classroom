@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { REPLAY_SPEEDS, type ReplayPlayer, type ReplayPlayerView } from './replay-player'
+import { REPLAY_SPEEDS, replayStart, type ReplayPlayer, type ReplayPlayerView } from './replay-player'
 
 const props = defineProps<{ view: ReplayPlayerView; player: ReplayPlayer }>()
 
@@ -8,6 +8,7 @@ const manifest = computed(() => props.view.manifest)
 const applied = computed(() => props.view.appliedSeq)
 const playing = computed(() => props.view.status === 'playing')
 const loading = computed(() => props.view.status === 'loading')
+const atStart = computed(() => !manifest.value || BigInt(applied.value) <= replayStart(manifest.value))
 const atEnd = computed(() => manifest.value !== null && applied.value === manifest.value.headSeq)
 const empty = computed(() => manifest.value !== null && manifest.value.headSeq === '0')
 const jump = ref('')
@@ -16,11 +17,11 @@ const durationText = computed(() => {
   return `${Math.floor(total / 60)} 分 ${total % 60} 秒`
 })
 
-/** 滑块用 0..1000 的刻度，映射到 firstSeq..headSeq，避免把大序号塞进 Number。 */
+/** 滑块用 0..1000 的刻度，映射到可用快照起点至 headSeq，避免把大序号塞进 Number。 */
 const sliderValue = computed(() => {
   const value = manifest.value
   if (!value) return 0
-  const first = BigInt(value.firstSeq)
+  const first = replayStart(value)
   const head = BigInt(value.headSeq)
   if (head <= first) return 1000
   const current = BigInt(applied.value)
@@ -32,7 +33,7 @@ const sliderValue = computed(() => {
 function seqAt(position: number): string {
   const value = manifest.value
   if (!value) return '0'
-  const first = BigInt(value.firstSeq)
+  const first = replayStart(value)
   const head = BigInt(value.headSeq)
   if (head <= first) return head.toString()
   return (first + ((head - first) * BigInt(position)) / 1000n).toString()
@@ -59,11 +60,11 @@ async function toggle() {
 <template>
   <section class="controls">
     <div class="row">
-      <button type="button" :disabled="loading || empty" @click="player.step(-1)">上一个</button>
+      <button type="button" :disabled="loading || atStart" @click="player.step(-1)">上一个</button>
       <button type="button" class="primary" :disabled="loading || empty || (!playing && atEnd)" @click="toggle">
         {{ playing ? '暂停' : '播放' }}
       </button>
-      <button type="button" :disabled="loading || empty" @click="player.step(1)">下一个</button>
+      <button type="button" :disabled="loading || !manifest || atEnd" @click="player.step(1)">下一个</button>
       <label class="speed">
         倍速
         <select :value="view.speed" :disabled="!manifest" @change="onSpeed">

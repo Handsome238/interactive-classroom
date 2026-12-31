@@ -101,6 +101,7 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
         if (!next) break
         rounds.set(next.roundId, next)
         if (event.type === 'ROUND_OPENED') {
+          if (next.roundId !== activeRoundId) myAnswer = null
           activeRoundId = next.roundId
           if (room?.ownerId === viewerId) teacherStats = teacherTotals(next, event.roomSeq)
         }
@@ -127,7 +128,7 @@ export function applyReplayEvents(state: ReplayState, events: RoomEvent[], viewe
               ? {...o, count:o.count + 1} : o),
           }
         }
-        if (answer && payload.userId === viewerId) myAnswer = answer
+        if (answer && answer.roundId === activeRoundId && payload.userId === viewerId) myAnswer = answer
         break
       }
       case 'HAND_RAISED': {

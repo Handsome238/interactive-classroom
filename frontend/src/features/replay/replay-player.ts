@@ -26,7 +26,18 @@ export interface ReplayPlayerOptions {
 }
 
 const SEQ = /^(0|[1-9][0-9]*)$/
-const MAX_PAGES = 1000
+// 第一条保留事件前的快照同样可以定位，序号始终使用十进制字符串。
+export function replayStart(manifest: ReplayManifest): bigint {
+  const first = BigInt(manifest.firstSeq)
+  return first > 0n ? first - 1n : 0n
+}
+
+function nextCursor(current: string, scanned: string, target: string): string {
+  if (!SEQ.test(scanned) || BigInt(scanned) <= BigInt(current) || BigInt(scanned) > BigInt(target)) {
+    throw new Error('回放事件分页游标无效')
+  }
+  return scanned
+}
 
 function occurredAtOf(event: RoomEvent): number {
   const value = Date.parse(event.occurredAt)
@@ -92,6 +103,7 @@ export class ReplayPlayer {
 
   /** 打开回放并定位到本次上界；之后的上界固定，公布新内容需要重新打开。 */
   async open(): Promise<void> {
+    this.stopTimer()
     const generation = ++this.generation
     this.errorText = ''
     this.setStatus('loading')
@@ -114,12 +126,17 @@ export class ReplayPlayer {
     }
   }
 
-  /** 精确定位到某个事件序号；任意 [0, headSeq] 内的十进制字符串。 */
+  /** 精确定位到某个事件序号；序号须在可回放区间内。 */
   async seek(seq: string): Promise<void> {
     const manifest = this.manifest
     if (!manifest) return
     if (!SEQ.test(seq)) {
       this.errorText = '请输入非负的十进制事件序号。'
+      this.emit()
+      return
+    }
+    if (BigInt(seq) < replayStart(manifest)) {
+      this.errorText = '目标序号已超过历史保留期限，请选择较新的位置。'
       this.emit()
       return
     }
@@ -145,7 +162,7 @@ export class ReplayPlayer {
     const manifest = this.manifest
     if (!manifest) return
     const next = BigInt(this.appliedSeq) + BigInt(delta)
-    if (next < 0n || next > BigInt(manifest.headSeq)) return
+    if (next < replayStart(manifest) || next > BigInt(manifest.headSeq)) return
     await this.seek(next.toString())
   }
 
@@ -200,8 +217,9 @@ export class ReplayPlayer {
     if (generation !== this.generation) return
     let replay = replayFromSnapshot(located.snapshot)
     let cursor = located.snapshotSeq
+    if (!SEQ.test(cursor) || BigInt(cursor) > BigInt(target)) throw new Error('回放快照超出目标序号')
     let lastOccurredAt: number | null = null
-    for (let page = 0; page < MAX_PAGES && BigInt(cursor) < BigInt(target); page++) {
+    while (BigInt(cursor) < BigInt(target)) {
       const result = await this.source.events(this.roomId, cursor, target)
       if (generation !== this.generation) return
       replay = applyReplayEvents(replay, result.events, this.viewerId)
@@ -209,9 +227,7 @@ export class ReplayPlayer {
         const at = occurredAtOf(result.events[result.events.length - 1])
         if (Number.isFinite(at)) lastOccurredAt = at
       }
-      // 可见事件可能为空（权限过滤），扫描上界仍会前进；不前进说明已经到顶。
-      if (BigInt(result.scannedThroughSeq) <= BigInt(cursor)) break
-      cursor = result.scannedThroughSeq
+      cursor = nextCursor(cursor, result.scannedThroughSeq, target)
     }
     this.state = replay
     this.appliedSeq = cursor
@@ -227,12 +243,11 @@ export class ReplayPlayer {
     const manifest = this.manifest
     if (!manifest) return
     let cursor = this.fetchedThrough
-    for (let page = 0; page < MAX_PAGES && BigInt(cursor) < BigInt(manifest.headSeq); page++) {
+    while (BigInt(cursor) < BigInt(manifest.headSeq)) {
       const result = await this.source.events(this.roomId, cursor, manifest.headSeq)
       if (generation !== this.generation) return
+      cursor = nextCursor(cursor, result.scannedThroughSeq, manifest.headSeq)
       this.pending.push(...result.events)
-      if (BigInt(result.scannedThroughSeq) <= BigInt(cursor)) break
-      cursor = result.scannedThroughSeq
       this.fetchedThrough = cursor
     }
   }
@@ -270,6 +285,8 @@ export class ReplayPlayer {
   }
 
   private finishPlayback(): void {
+    // 末尾事件可能全部属于其他学生。可见队列播完后仍要推进到已扫描的上界。
+    this.appliedSeq = this.fetchedThrough
     this.stopTimer()
     this.setStatus('paused')
   }

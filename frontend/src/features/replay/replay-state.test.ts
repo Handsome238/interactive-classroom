@@ -63,6 +63,11 @@ describe('replay state', () => {
 
     const mine = applyReplayEvents(start, [event('ANSWER_ACCEPTED', { userId: 'student', answer }, '5')], 'student')
     expect(mine.myAnswer).toEqual(answer)
+    const next = applyReplayEvents(mine, [
+      event('ROUND_OPENED', { round: round('r2') }, '6'),
+      event('ANSWER_ACCEPTED', { userId: 'student', answer }, '5'),
+    ], 'student')
+    expect(next.myAnswer).toBeNull()
   })
 
   it('课堂标题变化与文字消息按序重建，重复消息不叠加', () => {

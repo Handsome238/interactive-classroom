@@ -144,6 +144,30 @@ describe('ReplayPlayer 打开与定位', () => {
     expect(player.view().error).toContain('十进制事件序号')
   })
 
+  it('裁剪后允许边界快照，阻止继续后退或跳到已过期的序号', async () => {
+    const list = makeEvents(220)
+    const source = sourceFor(list)
+    const manifest = await source.manifest('room')
+    source.manifest = async () => ({ ...manifest, firstSeq: '201' })
+    const player = new ReplayPlayer({ roomId: 'room', viewerId: 'student', source })
+    await player.open()
+    await player.seek('200')
+    await player.step(-1)
+    expect(player.view().appliedSeq).toBe('200')
+    await player.seek('0')
+    expect(player.view().error).toContain('保留期限')
+    expect(player.view().appliedSeq).toBe('200')
+  })
+
+  it('分页游标停滞时报错，不能把缺页的回放判定为播完', async () => {
+    const source = sourceFor(makeEvents(12))
+    source.events = async () => ({ events: [], scannedThroughSeq: '0', headSeq: '12', hasMore: true })
+    const player = new ReplayPlayer({ roomId: 'room', viewerId: 'student', source })
+    await player.open()
+    expect(player.view().status).toBe('error')
+    expect(player.view().appliedSeq).toBe('0')
+  })
+
   it('步进按序号精确移动', async () => {
     const { player } = playerFor(makeEvents(TOTAL))
     await player.open()
@@ -211,6 +235,17 @@ describe('ReplayPlayer 播放、暂停与倍速', () => {
     await vi.advanceTimersByTimeAsync(100)
     expect(player.view().appliedSeq).toBe('12')
     player.pause()
+  })
+
+  it('最后一页对学生不可见时仍然播放到上界', async () => {
+    const source = sourceFor(makeEvents(220), { hideEvents: true })
+    const player = new ReplayPlayer({ roomId: 'room', viewerId: 'student', source })
+    await player.open()
+    await player.seek('0')
+    await player.play()
+    expect(player.view().appliedSeq).toBe('220')
+    expect(player.view().status).toBe('paused')
+    expect(player.view().state.activeRound).toBeNull()
   })
 
   it('播放到上界后自动停在末尾，不会越界', async () => {
