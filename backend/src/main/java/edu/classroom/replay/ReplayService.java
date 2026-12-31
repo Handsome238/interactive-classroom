@@ -42,7 +42,7 @@ public class ReplayService {
     public ReplayModels.Manifest manifest(UUID roomId, SessionUser user) {
         access.requireMember(roomId, user, true);
         var head = events.head(roomId);
-        long first = Optional.ofNullable(events.earliestAvailable(roomId)).orElse(0L);
+        long first = Optional.ofNullable(events.earliestAvailable(roomId)).orElse(head.lastSeq());
         var span = jdbc.queryForObject("SELECT MIN(occurred_at) AS f,MAX(occurred_at) AS l FROM room_event WHERE room_id=?",
             (row, index) -> {
                 var from = row.getTimestamp("f");
@@ -64,11 +64,11 @@ public class ReplayService {
         long requested = sequence(atSeq);
         var head = events.head(roomId);
         if (requested > head.lastSeq()) throw new BusinessException(ErrorCode.CURSOR_AHEAD);
-        if (requested > 0) {
-            Long earliest = events.earliestAvailable(roomId);
-            if (earliest != null && requested < earliest - 1) throw new BusinessException(ErrorCode.CURSOR_EXPIRED);
-        }
-        var base = snapshots.nearest(roomId, requested).orElseThrow(() -> new BusinessException(ErrorCode.CURSOR_EXPIRED));
+        long oldest = events.oldestCursor(roomId, head.lastSeq());
+        if (requested < oldest) throw new BusinessException(ErrorCode.CURSOR_EXPIRED);
+        // 即使目标还在窗口内，也不能返回一份已无法补齐的旧快照。
+        var base = snapshots.nearest(roomId, requested).filter(snapshot -> snapshot.seq() >= oldest)
+                .orElseThrow(() -> new BusinessException(ErrorCode.CURSOR_EXPIRED));
         var state = codec.read(base.stateJson());
         state.throughSeq = base.seq();
         var snapshot = projector.project(state, user, head.ownerId(), base.generatedAt());

@@ -193,3 +193,9 @@ node tools/metrics-snapshot.mjs
 3. **保留活跃轮次 `ROUND_OPENED` 锚点**：`V102` 为 `RoundViews.latestPublishedId` 建立了 `room_event(room_id, event_type, room_seq)` 索引（供 `API-22` 实时快照和 `stats.updated` 推送定位最新已发布轮次）；实测证实越界删除最新轮次的 `ROUND_OPENED` 行会导致 `API-22` 返回 `activeRound=null` 与 `myAnswer=null`。因此活跃课堂的清理上界 `K` 必须严格小于最新一条 `ROUND_OPENED` 的 `room_seq`，或仅对已结课课堂执行清理。
 4. **统一过期判定与实时恢复**：保留窗口下界为 `earliest = MIN(room_seq)`（若 `room_event` 全部清理且 `last_seq > 0`，C 侧按 `last_seq + 1` 判定）。C 的 `API-41` 与 WS `/ws/v1` 对 `afterSeq < earliest - 1` 统一返回过期（HTTP `410` / WS `4408 CURSOR_EXPIRED`），由客户端按 `snapshotUrl` 重读 `API-22` 实时快照后以 `throughSeq` 续订。
 5. **未来启用激进清理的跨模块升级前提**：当前未启用物理清理，回放端点 `API-42`/`API-43`（含 `atSeq=0`）无边界冲突。若后续版本确需支持越过活跃轮次或清空全部 `room_event` 的物理清理，须同步完成两项跨模块升级再开启：（a）在 `question_round` 或 `RoundViews` 中增加不依赖 `room_event` 的轮次定位兜底；（b）将 `ReplayService` 的 `atSeq=0` 过期判定与空表 `firstSeq` 收敛到有效快照基线 `K`。
+
+### 5.3 12 月 31 日跨模块复测
+
+第 5.2 节第 3、5 项所列问题已修复。测试库先保存序号 8 的快照，再移除这间课堂的全部事件。API-22 仍能还原当前题、本人答案和教师统计，推送查询也取到同一轮的 2 份作答。API-42 返回 `firstSeq = headSeq = 8`，API-43 可定位到 8，对 0、3、7 均返回 410。用例见 `RealtimeSelfTestIT`。
+
+演示和验收期间继续保留完整历史。上述删除操作只在独立测试库内模拟，应用没有启用自动清理。

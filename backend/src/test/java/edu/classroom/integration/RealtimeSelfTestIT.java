@@ -459,6 +459,8 @@ class RealtimeSelfTestIT extends ClassroomIntegrationSupport {
         assertThat(manifest.path("firstSeq").asText()).isEqualTo("4");
         assertThat(manifest.path("headSeq").asText()).isEqualTo("8");
 
+        mvc.perform(get("/api/v1/rooms/" + roomId + "/replay/snapshot").with(as(student)).param("atSeq", "0"))
+                .andExpect(status().isGone());
         mvc.perform(get("/api/v1/rooms/" + roomId + "/replay/snapshot").with(as(student)).param("atSeq", "2"))
                 .andExpect(status().isGone());
         mvc.perform(get("/api/v1/rooms/" + roomId + "/events").with(as(student)).param("afterSeq", "2"))
@@ -489,6 +491,26 @@ class RealtimeSelfTestIT extends ClassroomIntegrationSupport {
         assertThat(replaySnapshots.generate(UUID.fromString(roomId))).isTrue();
         jdbc.update("DELETE o FROM outbox o JOIN room_event e ON e.event_id=o.event_id WHERE e.room_id=?", roomId);
         jdbc.update("DELETE FROM room_event WHERE room_id=?", roomId);
+
+        var basePath = "/api/v1/rooms/" + roomId;
+        for (String expired : List.of("0", "3", "7")) {
+            mvc.perform(get(basePath + "/replay/snapshot").with(as(student)).param("atSeq", expired))
+                    .andExpect(status().isGone());
+        }
+        var clipped = data(mvc.perform(get(basePath + "/replay").with(as(student))).andExpect(status().isOk()));
+        assertThat(clipped.path("firstSeq").asText()).isEqualTo("8");
+        assertThat(clipped.path("headSeq").asText()).isEqualTo("8");
+        var located = data(mvc.perform(get(basePath + "/replay/snapshot").with(as(student)).param("atSeq", "8"))
+                .andExpect(status().isOk()));
+        assertThat(located.path("snapshotSeq").asText()).isEqualTo("8");
+        var live = data(mvc.perform(get(basePath + "/snapshot").with(as(student))).andExpect(status().isOk()));
+        assertThat(live.at("/activeRound/roundId").asText()).isEqualTo(roundId);
+        assertThat(live.at("/myAnswer/roundId").asText()).isEqualTo(roundId);
+        var teacherView = data(mvc.perform(get(basePath + "/snapshot").with(as(teacher))).andExpect(status().isOk()));
+        assertThat(teacherView.at("/statistics/submittedCount").asInt()).isEqualTo(2);
+        var push = statisticsProvider.statistics(UUID.fromString(roomId), teacher, "8").orElseThrow();
+        assertThat(push.path("roundId").asText()).isEqualTo(roundId);
+        assertThat(push.path("submittedCount").asInt()).isEqualTo(2);
 
         mvc.perform(get("/api/v1/rooms/" + roomId + "/events").with(as(student)).param("afterSeq", "7"))
                 .andExpect(status().isGone());

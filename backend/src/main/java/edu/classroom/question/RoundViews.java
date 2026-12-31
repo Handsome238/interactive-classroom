@@ -30,11 +30,19 @@ public class RoundViews {
 
     public Optional<String> latestPublishedId(UUID roomId, long throughSeq) {
         // 数据库时间可能相同或回拨；使用发布事件的提交序号确定最新轮次。
-        return jdbc.query("""
+        var opened = jdbc.query("""
             SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.round.roundId')) FROM room_event
             WHERE room_id=? AND event_type='ROUND_OPENED' AND room_seq<=?
             ORDER BY room_seq DESC LIMIT 1
             """, (r,n) -> r.getString(1), roomId.toString(), throughSeq).stream().findFirst();
+        if (opened.isPresent()) return opened;
+        // 开题事件已进入历史快照时，快照仍保留最后发布的轮次。序号 0 和未开题快照均无此值。
+        return jdbc.query("""
+            SELECT JSON_UNQUOTE(JSON_EXTRACT(state_json,'$.activeRoundId')) FROM room_snapshot
+            WHERE room_id=? AND through_seq>0 AND through_seq<=?
+            ORDER BY through_seq DESC LIMIT 1
+            """, (r,n) -> r.getString(1), roomId.toString(), throughSeq).stream()
+                .filter(id -> id != null && !"null".equals(id)).findFirst();
     }
 
     public Projection latestPublished(UUID roomId, String userId, boolean teacher, String throughSeq, Instant generatedAt) {

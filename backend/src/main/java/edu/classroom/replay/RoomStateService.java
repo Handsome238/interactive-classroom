@@ -54,6 +54,7 @@ public class RoomStateService {
                 throw new IllegalStateException("Event log ends at " + cursor + " before requested " + atSeq);
             }
             for (var event : page) {
+                if (event.roomSeq() != cursor + 1) throw new BusinessException(ErrorCode.CURSOR_EXPIRED);
                 applier.apply(state, event);
                 cursor = event.roomSeq();
             }

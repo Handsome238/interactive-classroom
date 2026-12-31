@@ -64,14 +64,10 @@ public class EventCatchupService {
         if (query.afterSeq().compareTo(upper) > 0) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED);
         }
-        if (head.lastSeq() > 0) {
-            Long earliest = repository.earliestAvailable(roomId);
-            BigInteger earliestAvailable = earliest == null ? currentUpper.add(BigInteger.ONE) : BigInteger.valueOf(earliest);
-            if (query.afterSeq().compareTo(earliestAvailable.subtract(BigInteger.ONE)) < 0) {
-                throw new BusinessException(ErrorCode.CURSOR_EXPIRED);
-            }
-        }
         long after = query.afterSeq().longValueExact();
+        if (after < repository.oldestCursor(roomId, head.lastSeq())) {
+            throw new BusinessException(ErrorCode.CURSOR_EXPIRED);
+        }
         long headSeq = upper.longValueExact();
         var raw = repository.scan(roomId, after, headSeq, query.limit());
         var context = EventProjectionContext.EMPTY;

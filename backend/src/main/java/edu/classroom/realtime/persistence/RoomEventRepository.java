@@ -40,6 +40,13 @@ public class RoomEventRepository {
         return jdbc.queryForObject("SELECT MIN(room_seq) FROM room_event WHERE room_id = ?", Long.class, roomId.toString());
     }
 
+    /** 首条保留事件之前的序号可以作为补齐起点。若历史已全部裁剪，只能从最新快照续接。 */
+    public long oldestCursor(UUID roomId, long lastSeq) {
+        if (lastSeq == 0) return 0;
+        Long first = earliestAvailable(roomId);
+        return first == null ? lastSeq : first - 1;
+    }
+
     public List<RoomEvent> scan(UUID roomId, long afterSeq, long headSeq, int limit) {
         return jdbc.query("""
             SELECT event_id, room_id, room_seq, event_type, occurred_at, schema_version, payload
