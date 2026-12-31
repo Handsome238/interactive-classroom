@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.*;
 /**
  * 教师统计：口径固定为"唯一答案行数"，正确率为正确人数除以已提交人数。
  * 分母为 0 时返回 null（空样本），不返回 0，避免界面把"还没有人作答"画成 0% 正确率。
- * 缓存携带 throughSeq；请求带 minSeq 时缓存必须覆盖该序号，否则回库重算。
+ * 缓存的轮次和事件序号必须与当前事务一致。
  */
 @Service
 public class StatisticsService {
@@ -41,7 +41,11 @@ public class StatisticsService {
             throw new BusinessException(ErrorCode.CURSOR_AHEAD);
 
         var cached = store.find(roundId);
-        if (cached.isPresent() && covers(cached.get().throughSeq(), upper, required)) return cached(cached.get());
+        // minSeq 已校验。并发请求可能已经写入更新的缓存，不能混用两个事务的上界。
+        if (cached.isPresent() && row.roundId().equals(cached.get().roundId())
+                && Long.toString(upper).equals(cached.get().throughSeq())) {
+            return cached(cached.get());
+        }
 
         var computed = compute(roomId, row, upper);
         store.save(computed);
@@ -74,13 +78,6 @@ public class StatisticsService {
                 submitted == 0 ? null : (double) correct / submitted,
                 counts.entrySet().stream().map(entry -> new RoundViews.OptionCount(entry.getKey(), entry.getValue())).toList(),
                 Long.toString(upper), rounds.now(), "LIVE");
-    }
-
-    /** 缓存覆盖判定：必须覆盖当前已提交上界，且覆盖调用方要求的 minSeq。 */
-    private static boolean covers(String cachedThrough, long upper, BigInteger required) {
-        BigInteger through = new BigInteger(cachedThrough);
-        return through.compareTo(BigInteger.valueOf(upper)) >= 0
-                && (required == null || through.compareTo(required) >= 0);
     }
 
     private static RoundViews.Statistics cached(RoundViews.Statistics value) {

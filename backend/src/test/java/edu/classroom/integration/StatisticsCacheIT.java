@@ -73,4 +73,24 @@ class StatisticsCacheIT extends RoundsTestSupport {
         assertThat(rebuilt.get("correctCount").asInt()).isEqualTo(1);
         assertThat(rebuilt.get("freshness").asText()).isEqualTo("LIVE");
     }
+
+    @Test
+    void ignoresCacheFromADifferentRoundOrSnapshotAndRepairsInvalidSequences() throws Exception {
+        String[] ctx = openedSingleChoiceRound(List.of(student), 60);
+        var id = UUID.fromString(ctx[1]);
+        String path = "/rooms/" + ctx[0] + "/rounds/" + id + "/statistics";
+        write(HttpMethod.GET, path, teacher, null, null).andExpect(status().isOk());
+        var original = store.find(id).orElseThrow();
+        String upper = original.throughSeq();
+        for (String seq : List.of(upper, Long.toString(Long.parseLong(upper) + 1), "invalid")) {
+            String round = seq.equals(upper) ? UUID.randomUUID().toString() : id.toString();
+            store.values.put(id, new RoundViews.Statistics(round, 1, 1, 1, 0, 1.0, 1.0,
+                    original.optionCounts(), seq, original.generatedAt(), "LIVE"));
+            var result = data(write(HttpMethod.GET, path, teacher, null, null).andExpect(status().isOk()));
+            assertThat(result.get("freshness").asText()).isEqualTo("LIVE");
+            assertThat(result.get("submittedCount").asInt()).isZero();
+            assertThat(store.find(id).orElseThrow().throughSeq()).isEqualTo(upper);
+            assertThat(store.find(id).orElseThrow().roundId()).isEqualTo(id.toString());
+        }
+    }
 }
