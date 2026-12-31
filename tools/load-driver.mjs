@@ -208,7 +208,12 @@ async function main() {
     config.concurrency,
     async index => {
       const username = `student${String(index).padStart(2, '0')}`
-      const record = { username, loginMs: null, joinMs: null, wsMs: null, messages: 0, pongs: 0, closedCode: null, error: null }
+      const record = {
+        username, loginMs: null, joinMs: null, wsMs: null, messages: 0, pongs: 0,
+        subscribed: false, closedCode: null, closedReason: null, error: null,
+        // 异常断线时刻：只在非脚本主动关闭时记录，用于「持续在线」逐会话报告。
+        disconnectedAt: null, closeExpected: false
+      }
       const session = new Session(config.base)
       try {
         let started = performance.now()
@@ -243,7 +248,14 @@ async function main() {
             }))
           }
         })
-        socket.addEventListener('close', event => { record.closedCode = event.code; record.closedReason = event.reason })
+        socket.addEventListener('close', event => {
+          record.closedCode = event.code
+          record.closedReason = event.reason
+          // 主动关闭（脚本结束）记为正常收尾，不算掉线。
+          if (!record.closeExpected && record.disconnectedAt === null) {
+            record.disconnectedAt = new Date().toISOString()
+          }
+        })
         // 订阅课堂事件：安装初始游标 0，服务端随即开始按批次推送。
         socket.send(JSON.stringify({
           v: 1, type: 'subscribe', msgId: randomUUID(), replyTo: null,
@@ -279,7 +291,14 @@ async function main() {
       await runAnswerLoad({ root, config, teacher, sockets, room, metric })
     } finally {
       clearInterval(heartbeat)
-      for (const { socket } of sockets) socket.close()
+      // 主动关闭前先把逐会话记录落盘：关闭回调会把 closedCode 写成 1005，
+      // 不能把脚本自己的收尾算成掉线（「持续在线」验收项要逐会话数据）。
+      const sessionsFile = writeSessions(root, room.roomId, config, records)
+      console.log(`逐会话记录：${sessionsFile}`)
+      for (const { socket, record } of sockets) {
+        record.closeExpected = true
+        socket.close()
+      }
     }
     return
   }
@@ -303,7 +322,8 @@ async function main() {
   const dropped = sockets.filter(({ record }) => record.closedCode !== null).length
   console.log(`保活结束：断线 ${dropped} 条，存活 ${sockets.length - dropped} 条\n`)
 
-  for (const { socket } of sockets) {
+  for (const { socket, record } of sockets) {
+    record.closeExpected = true
     try { socket.close() } catch { /* 已关闭 */ }
   }
 
@@ -346,6 +366,31 @@ async function main() {
   const file = resolve(dir, `${stamp}-connections.json`)
   writeFileSync(file, JSON.stringify({ summary, records }, null, 2), 'utf8')
   console.log(`\n证据：${file}`)
+}
+
+function writeSessions(root, roomId, config, records) {
+  const dir = resolve(root, 'artifacts', 'load')
+  mkdirSync(dir, { recursive: true })
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const file = resolve(dir, `${stamp}-sessions.json`)
+  writeFileSync(file, JSON.stringify({
+    roomId,
+    students: config.students,
+    rounds: config.rounds,
+    recordedAt: new Date().toISOString(),
+    records: records.map(record => ({
+      username: record.username,
+      subscribed: record.subscribed,
+      pongs: record.pongs,
+      messages: record.messages,
+      wsMs: record.wsMs,
+      closedCode: record.closedCode,
+      closedReason: record.closedReason,
+      disconnectedAt: record.disconnectedAt,
+      error: record.error
+    }))
+  }, null, 2), 'utf8')
+  return file
 }
 
 function metric(values) {
