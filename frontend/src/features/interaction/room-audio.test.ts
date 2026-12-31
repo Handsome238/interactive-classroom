@@ -81,6 +81,20 @@ afterEach(() => {
 })
 
 describe('shared classroom audio', () => {
+  it.each(['NotAllowedError', 'NotSupportedError'])('falls back to text once for %s', async name => {
+    microphone.mockRejectedValueOnce(new DOMException('unavailable', name))
+    const hooks = callbacks()
+    const audio = new RoomAudio('teacher', false, hooks)
+    audio.setOnline(true)
+    audio.setCall(connecting)
+    await vi.advanceTimersByTimeAsync(21000)
+    expect(hooks.microphoneUnavailable).toHaveBeenCalledExactlyOnceWith('call')
+    expect(microphone).toHaveBeenCalledOnce()
+    expect(hooks.config).not.toHaveBeenCalled()
+    expect(hooks.send).not.toHaveBeenCalled()
+    audio.close()
+  })
+
   it('waits for consent, sends the offer before candidates, and keeps connected audio across a WS interruption', async () => {
     const hooks = callbacks()
     const audio = new RoomAudio('teacher', true, hooks)

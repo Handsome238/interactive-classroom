@@ -102,7 +102,7 @@ public class RtcSignalingRelay {
 
     private String validateCall(RtcCallRepository.Call call, String sender, String type) {
         String receiver = call.receiver(sender);
-        if ((!call.state().equals("CONNECTING") && !call.state().equals("ACTIVE")) || !call.mediaMode().equals("AUDIO")) {
+        if (call.expired() || (!call.state().equals("CONNECTING") && !call.state().equals("ACTIVE")) || !call.mediaMode().equals("AUDIO")) {
             throw new BusinessException(ErrorCode.CALL_STATE_INVALID);
         }
         if ((type.equals("rtc.offer") && !sender.equals(call.teacherId()))

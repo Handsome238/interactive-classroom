@@ -3,8 +3,12 @@ package edu.classroom.integration;
 import com.fasterxml.jackson.databind.JsonNode;
 import edu.classroom.identity.SessionUser;
 import edu.classroom.interaction.application.CallTransitions;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
@@ -80,6 +84,41 @@ class InteractionIT extends ClassroomIntegrationSupport {
         assertThat(jdbc.queryForObject("SELECT state FROM hand_raise WHERE hand_id=?", String.class, hand)).isEqualTo("DONE");
         assertThat(jdbc.queryForObject("SELECT version FROM voice_call WHERE call_id=?", Integer.class, call)).isEqualTo(2);
         assertThat(invite(room, otherStudent, null).path("callId").asText()).isNotEqualTo(call);
+    }
+
+    @Test
+    void concurrentAudioReportsConvergeToOneActiveCallAfterVersionRefresh() throws Exception {
+        String room = runningRoom();
+        String call = invite(room, student, null).path("callId").asText();
+        String path = "/rooms/" + room + "/calls/" + call;
+        write(PATCH, path, student, Map.of("action", "ACCEPT", "expectedVersion", 1), UUID.randomUUID())
+                .andExpect(status().isOk());
+        var start = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var reports = List.of(teacher, student).stream().map(actor -> pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                var response = write(PATCH, path, actor, Map.of("action", "CONNECTED", "expectedVersion", 2), UUID.randomUUID());
+                if (response.andReturn().getResponse().getStatus() == 200) return 200;
+                response.andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("VERSION_CONFLICT"));
+                var current = data(read("/rooms/" + room + "/calls/current", actor)).path("call");
+                assertThat(current.path("callId").asText()).isEqualTo(call);
+                write(PATCH, path, actor, Map.of("action", "CONNECTED", "expectedVersion", current.path("version").asInt()),
+                        UUID.randomUUID()).andExpect(status().isOk());
+                return 409;
+            })).toList();
+            assertThat(List.of(reports.get(0).get(10, TimeUnit.SECONDS), reports.get(1).get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        } finally {
+            pool.shutdownNow();
+        }
+        read("/rooms/" + room + "/calls/current", teacher)
+                .andExpect(jsonPath("$.data.call.state").value("ACTIVE"))
+                .andExpect(jsonPath("$.data.call.version").value(4));
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM room_event WHERE room_id=? AND event_type='CALL_CHANGED'
+                  AND payload->>'$.call.state'='ACTIVE'
+                """, Integer.class, room)).isOne();
     }
 
     @Test

@@ -55,6 +55,7 @@ class RtcSignalingRelayTest {
         student = context(new SessionUser(UUID.randomUUID().toString(), "学生", "STUDENT"));
         db.jdbc.update("INSERT INTO membership VALUES (?, ?, 'JOINED')", db.roomId, student.user().userId());
         db.jdbc.execute("ALTER TABLE voice_call ADD state VARCHAR(16) DEFAULT 'CONNECTING'");
+        db.jdbc.execute("ALTER TABLE voice_call ADD expires_at TIMESTAMP DEFAULT TIMESTAMPADD(SECOND,20,CURRENT_TIMESTAMP)");
         db.jdbc.execute("ALTER TABLE voice_call ADD media_mode VARCHAR(8) DEFAULT 'AUDIO'");
         callId = UUID.randomUUID().toString(); negotiation = UUID.randomUUID().toString();
         db.jdbc.update("INSERT INTO voice_call(call_id, room_id, teacher_id, student_id) VALUES (?, ?, ?, ?)",
@@ -93,6 +94,27 @@ class RtcSignalingRelayTest {
         expectError(() -> relayB.relay(student, db.roomId, "rtc.offer", UUID.randomUUID().toString(), payload("test")), ErrorCode.CALL_FORBIDDEN);
         expectError(() -> relayB.relay(student, db.roomId, "rtc.answer", UUID.randomUUID().toString(), payload("test")), ErrorCode.CALL_STATE_INVALID);
         verifyNoInteractions(rabbitA, rabbitB);
+    }
+
+    @Test
+    void joinedBystanderCannotSendParticipantSignals() {
+        var bystander = context(new SessionUser(UUID.randomUUID().toString(), "旁听学生", "STUDENT"));
+        db.jdbc.update("INSERT INTO membership VALUES (?, ?, 'JOINED')", db.roomId, bystander.user().userId());
+        expectError(() -> relayB.relay(bystander, db.roomId, "rtc.answer", UUID.randomUUID().toString(), payload("test")),
+                ErrorCode.CALL_FORBIDDEN);
+        assertThat(receivedByTeacher).isEmpty();
+        verifyNoInteractions(rabbitA, rabbitB);
+    }
+
+    @Test
+    void connectingDeadlineRejectsLateOfferEvenBeforeTheTimeoutJobRuns() {
+        db.jdbc.update("UPDATE voice_call SET expires_at=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP)");
+        expectError(() -> relayA.relay(teacher, db.roomId, "rtc.offer", UUID.randomUUID().toString(), payload("late")),
+                ErrorCode.CALL_STATE_INVALID);
+        verifyNoInteractions(rabbitA);
+        // 已经接通的通话不再受建立连接时的 20 秒截止时间约束。
+        db.jdbc.update("UPDATE voice_call SET state='ACTIVE'");
+        relayA.relay(teacher, db.roomId, "rtc.offer", UUID.randomUUID().toString(), payload("renegotiate"));
     }
 
     @Test

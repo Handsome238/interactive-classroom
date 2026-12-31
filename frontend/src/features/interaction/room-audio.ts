@@ -28,7 +28,7 @@ function isAudio(call: Call | null): call is Call {
 }
 
 function microphoneError(error: unknown): boolean {
-  return error instanceof DOMException && ['NotAllowedError', 'NotFoundError', 'NotReadableError', 'SecurityError'].includes(error.name)
+  return error instanceof DOMException && ['NotAllowedError', 'NotFoundError', 'NotReadableError', 'NotSupportedError', 'SecurityError'].includes(error.name)
 }
 
 export class RoomAudio {
