@@ -28,8 +28,8 @@ if (!user || !password) {
 }
 
 const targets = [
-  { name: 'app-a', url: `http://127.0.0.1:${env.APP_A_MANAGEMENT_PORT || 18091}/actuator/prometheus` },
-  { name: 'app-b', url: `http://127.0.0.1:${env.APP_B_MANAGEMENT_PORT || 18092}/actuator/prometheus` }
+  { name: 'app-a', url: `http://127.0.0.1:${process.env.APP_A_MANAGEMENT_PORT || env.APP_A_MANAGEMENT_PORT || 18091}/actuator/prometheus` },
+  { name: 'app-b', url: `http://127.0.0.1:${process.env.APP_B_MANAGEMENT_PORT || env.APP_B_MANAGEMENT_PORT || 18092}/actuator/prometheus` }
 ]
 
 // 只汇报本项目的业务指标，避免把 JVM/HTTP 客户端指标混进摘要。
@@ -73,9 +73,9 @@ for (const target of targets) {
       for (const line of picked.slice(0, 12)) console.log('  ' + line)
     }
   } catch (error) {
-    console.error(`${target.name}: ${error.message}（实例未启动或端口不是 18091/18092）`)
+    console.error(`${target.name}: ${error.message}（请检查实例和管理端口）`)
     failed = true
   }
 }
 
-process.exit(failed ? 1 : 0)
+process.exitCode = failed ? 1 : 0

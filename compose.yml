@@ -7,6 +7,8 @@ x-app: &app
   init: true
   restart: unless-stopped
   environment: &app-env
+    # 两个 JVM 共用同一台 Docker 主机，为 MySQL、消息队列和浏览器保留内存。
+    JAVA_TOOL_OPTIONS: "${CLASSROOM_JAVA_OPTIONS:--Xmx768m}"
     DB_URL: jdbc:mysql://mysql:3306/classroom?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
     DB_USER: ${DB_USER:?Run node tools/init-env.mjs}
     DB_PASSWORD: ${DB_PASSWORD:?Required}
@@ -41,7 +43,7 @@ services:
   mysql:
     image: mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
     restart: unless-stopped
-    command: [--innodb-flush-log-at-trx-commit=1, --sync-binlog=1, --default-time-zone=+00:00]
+    command: [--innodb-flush-log-at-trx-commit=1, --sync-binlog=1, --innodb-buffer-pool-size=384M, --innodb-redo-log-capacity=256M, --default-time-zone=+00:00]
     environment:
       MYSQL_DATABASE: classroom
       MYSQL_USER: ${DB_USER:?Required}

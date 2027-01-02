@@ -2,6 +2,7 @@
 import { trackTeacherPaints } from './teacher-paints.mjs'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
@@ -11,9 +12,11 @@ assert.ok(process.env.SEED_TEACHER_PASSWORD && process.env.SEED_STUDENT_PASSWORD
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {channel:'chrome'})
 const tag = randomUUID().slice(0,8)
 const errors = []
+const explanation = '同一请求重试时，服务端应返回首次成功的回执，避免重复写入。'
+const followUp = '先查已保存的回执，再判断是否允许新提交。这样即使已经截止，也能找回首次结果。'
 
 async function session(username, password) {
-  const context = await browser.newContext({baseURL:url})
+  const context = await browser.newContext({baseURL:url, ignoreHTTPSErrors:true})
   context.setDefaultTimeout(12000)
   const http = context.request
   let token = (await (await http.get('/api/v1/auth/csrf')).json()).data.csrfToken
@@ -41,6 +44,13 @@ async function openPage(context, path, setup) {
   return page
 }
 
+// 只保留教学面板和回放卡片，不截取加入码、登录信息和网络配置。
+async function capture(locator, name) {
+  if (!process.argv.includes('--screenshots')) return
+  mkdirSync('artifacts/demo', {recursive:true})
+  await locator.screenshot({path:'artifacts/demo/'+name+'.png', animations:'disabled'})
+}
+
 const click = (p,name)=>p.getByRole('button',{name,exact:true}).click()
 async function seek(page,seq) {
   await page.fill('#jump',seq)
@@ -54,8 +64,8 @@ try {
   const students = []
   for (let i=1;i<=6;i++) students.push(await session('student0'+i,process.env.SEED_STUDENT_PASSWORD))
   const post=teacher.call
-  const {knowledgePointId}=await post('/knowledge-points',{name:'回放核验-'+tag})
-  const {roomId,joinCode}=await post('/rooms',{title:'E 复盘 '+tag,capacity:8})
+  const {knowledgePointId}=await post('/knowledge-points',{name:'幂等与重试 · '+tag})
+  const {roomId,joinCode}=await post('/rooms',{title:'分布式课堂 · 断线后怎样找回答案 · '+tag,capacity:8})
   const room='/rooms/'+roomId
   const rounds=room+'/rounds'
   const checkpoints={}
@@ -64,9 +74,14 @@ try {
   for (const student of students.slice(0,5)) await student.call('/memberships',{joinCode})
 
   async function prepare(stem,sourceRoundId=null) {
-    const q=await post('/questions',{type:'SINGLE',knowledgePointId,stem:stem+tag,
-      options:[{optionId:'opt_a',text:'选项甲'},{optionId:'opt_b',text:'选项乙'}],
-      correctOptionIds:['opt_a'],explanation:'核验解析'+tag})
+    const q=await post('/questions',{type:'SINGLE',knowledgePointId,
+      stem:stem+' · '+(sourceRoundId ? '第一次提交已成功，截止后用原键重试相同答案，服务端应怎样处理？'
+        : '提交成功后网络断开，学生用同一个幂等键重试相同答案，应收到什么？'),
+      options:[
+        {optionId:'opt_a',text:sourceRoundId ? '返回之前保存的回执' : '第一次提交的回执'},
+        {optionId:'opt_b',text:sourceRoundId ? '直接按超时拒绝' : '新生成的第二份答案'}
+      ],
+      correctOptionIds:['opt_a'],explanation:sourceRoundId ? followUp : explanation})
     const r=await post(rounds,{questionId:q.questionId,questionVersion:q.version,durationSeconds:600,
       shuffleOptions:true,sourceRoundId})
     await post(rounds+'/'+r.roundId+'/open',{expectedVersion:r.version})
@@ -136,20 +151,27 @@ try {
   await click(t,'比较两次测验')
   await t.getByText(/共同作答 5 人.*60%.*80%/).waitFor()
   await t.getByText('变化 20 个百分点').waitFor()
+  await capture(t.locator('section.teach'), 'comparison')
   await click(t,'诊断与二测')
   await t.getByText(/2 轮.*6 人.*8 \/ 11 份正确/).waitFor()
+  await capture(t.locator('section.teach'), 'diagnostics')
+  if (process.argv.includes('--screenshots')) {
+    await click(t,'监控看板')
+    await t.locator('section.teach .metrics:visible').waitFor()
+    await capture(t.locator('section.teach'), 'dashboard')
+  }
   console.log('PASS comparison and diagnostics')
   await t.getByRole('link',{name:/课堂回放/}).click()
   await t.locator('#jump').waitFor()
   const history=t.locator('[data-replay-round]')
-  const check = async () => {
+  const check = async (forcedReplay=false) => {
     const views=[]
     for (const [label,seq] of Object.entries(checkpoints)) {
       const body=await seek(t,seq)
       const card=await history.innerText()
       assert.ok(!body.includes('本轮不参与作答'))
       assert.equal(await history.getAttribute('data-replay-round'),label==='second'?second:original)
-      assert.ok(card.includes('核验解析'+tag),label+' 缺少教师可见的答案解析')
+      assert.ok(card.includes(label==='second' ? followUp : explanation),label+' 缺少教师可见的答案解析')
       const [eligible,n,ok]=label==='second'?[6,6,5]:label==='open'?[5,0,0]:[5,5,3]
       assert.ok(card.includes('已作答 '+n+' / '+eligible+' 人'),card)
       assert.ok(card.includes('正确 '+ok+' 人'),card)
@@ -161,6 +183,7 @@ try {
       if(label==='text') assert.ok(body.includes('课堂留言'+tag))
       if(label==='closed') assert.ok(card.includes('仅教师可见'))
       if(label==='revealed') assert.ok(card.includes('已公布'))
+      if (label==='revealed' && !forcedReplay) await capture(history, 'replay')
       views.push(body)
     }
     return views
@@ -186,12 +209,12 @@ try {
     const atSeq = new URL(route.request().url()).searchParams.get('atSeq')
     return route.fulfill({json:{code:'OK',data:{...initial,requestedSeq:atSeq},serverTime:new Date().toISOString(),requestId:randomUUID()}})
   })
-  assert.deepEqual(await check(),normal)
+  assert.deepEqual(await check(true),normal)
   assert.equal(forced,Object.keys(checkpoints).length)
   const student=await openPage(students[0].context,'/student'+room+'/replay')
   const before=await seek(student,checkpoints.closed)
-  assert.ok(!before.includes('核验解析'+tag) && !before.includes('仅教师可见'))
-  assert.ok((await seek(student,checkpoints.revealed)).includes('核验解析'+tag))
+  assert.ok(!before.includes(explanation) && !before.includes('仅教师可见'))
+  assert.ok((await seek(student,checkpoints.revealed)).includes(explanation))
   assert.deepEqual(errors,[])
   console.log('PASS teacher replay: eight checkpoints, two sources, student visibility')
 } finally {

@@ -30,6 +30,7 @@ const config = {
   base: option('base', 'https://localhost:8443').replace(/\/$/, ''),
   roomId: option('room', null),
   useDb: !flag('no-db'),
+  mysqlClient: option('mysql-client', null),
   pageLimit: Number(option('limit', 500)),
   timeoutMs: Number(option('timeout', 20)) * 1000
 }
@@ -131,11 +132,19 @@ function findDocker() {
   return null
 }
 
-/** 通过容器内 mysql 客户端执行只读查询；返回制表符分隔的行数组。 */
+/** 默认走 Compose，也可显式指定本机客户端连接回环地址。 */
 function mysql(sql) {
-  const output = execFileSync(docker, ['compose', 'exec', '-T', 'mysql', 'sh', '-c',
-    'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE" -N -B'],
-  { cwd: root, input: sql + ';', encoding: 'utf8', stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 })
+  const { MYSQL_DATABASE: database, MYSQL_USER: user, MYSQL_TCP_PORT: port = '3306' } = process.env
+  if (config.mysqlClient && (!database || !user || !process.env.MYSQL_PWD || !/^[0-9]+$/.test(port))) {
+    throw new Error('本机对账需要 MYSQL_DATABASE、MYSQL_USER、MYSQL_PWD 和有效的 MYSQL_TCP_PORT')
+  }
+  const args = config.mysqlClient
+    ? ['--no-defaults', '--protocol=TCP', '--host=127.0.0.1', '--port=' + port, '--user=' + user,
+        '--database=' + database, '-N', '-B']
+    : ['compose', 'exec', '-T', 'mysql', 'sh', '-c',
+      'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE" -N -B']
+  const output = execFileSync(config.mysqlClient || docker, args,
+    { cwd: root, input: sql + ';', encoding: 'utf8', stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 })
   return output.split(/\r?\n/).filter(Boolean).map(line => line.split('\t'))
 }
 
@@ -169,7 +178,8 @@ async function fetchAllEvents(session, roomId, upperBound) {
 
 async function main() {
   const env = loadEnv()
-  if (config.useDb) {
+  if (flag('--mysql-client') && (!config.mysqlClient || !config.useDb)) throw new Error('请指定 mysql 客户端路径并开启数据库对账')
+  if (config.useDb && !config.mysqlClient) {
     docker = findDocker()
     if (!docker) {
       console.warn('找不到 docker：改为纯 API 对账（数据库检查将被跳过）')
@@ -194,7 +204,7 @@ async function main() {
   const roomId = room.roomId
   if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(roomId)) throw new Error('课堂 ID 格式错误')
   console.log(`\n对账课堂：${roomId}`)
-  console.log(`数据来源：API ${config.base}${config.useDb ? ' + MySQL（容器内）' : ''}\n`)
+  console.log(`数据来源：API ${config.base}${config.mysqlClient ? ' + MySQL（本机）' : config.useDb ? ' + MySQL（容器内）' : ''}\n`)
 
   // --- C0 快照可读
   const snapshotResponse = await teacher.get(`/api/v1/rooms/${roomId}/snapshot`)
@@ -335,10 +345,10 @@ async function main() {
   }, null, 2), 'utf8')
   console.log(`证据：${file}`)
 
-  process.exit(failed > 0 ? 1 : 0)
+  process.exitCode = failed > 0 ? 1 : 0
 }
 
 main().catch(error => {
   console.error('对账失败：' + error.message)
-  process.exit(1)
+  process.exitCode = 1
 })

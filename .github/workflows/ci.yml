@@ -27,7 +27,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: chmod +x backend/mvnw tools/check.sh
       - run: node tools/check-contract.mjs
-      - run: node --test tools/answer-audit.test.mjs tools/teacher-paints.test.mjs
+      - run: node --test tools/answer-audit.test.mjs tools/teacher-paints.test.mjs tools/check-load-report.test.mjs
       - name: Backend and real MySQL integration tests
         working-directory: backend
         run: ./mvnw -B -ntp -Pintegration verify

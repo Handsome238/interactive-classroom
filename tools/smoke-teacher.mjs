@@ -156,7 +156,7 @@ const stamp = randomUUID().slice(0,8)
 const click = (page,name) => page.getByRole('button',{name,exact:true}).click()
 const see = (page,text) => page.getByText(text,{exact:false}).first().waitFor()
 const login = async (user,password) => {
-  const page = await browser.newPage()
+  const page = await browser.newPage({ignoreHTTPSErrors:true})
   await page.addInitScript(installTestMicrophone)
   if(user.startsWith('teacher')) paint=await trackTeacherPaints(page)
   page.setDefaultTimeout(12000)
@@ -272,7 +272,7 @@ try {
   console.log('PASS call & text')
   await checkReverse(t,s,paint)
   for (let i=2;i<=25;i++) {
-    const api=await request.newContext({baseURL:url,extraHTTPHeaders:{Origin:url}})
+    const api=await request.newContext({baseURL:url,ignoreHTTPSErrors:true,extraHTTPHeaders:{Origin:url}})
     try {
       const csrf=(await (await api.get('/api/v1/auth/csrf')).json()).data.csrfToken
       const auth=await api.post('/api/v1/auth/login',{headers:{'X-CSRF-Token':csrf},

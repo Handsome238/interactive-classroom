@@ -4,7 +4,7 @@ Push-Location $projectRoot
 try {
   node tools/check-contract.mjs
   if ($LASTEXITCODE -ne 0) { throw 'Contract check failed' }
-  node --test tools/answer-audit.test.mjs tools/teacher-paints.test.mjs
+  node --test tools/answer-audit.test.mjs tools/teacher-paints.test.mjs tools/check-load-report.test.mjs
   if ($LASTEXITCODE -ne 0) { throw 'Audit and paint tests failed' }
   Push-Location backend
   try { & .\mvnw.cmd -B -ntp verify; if ($LASTEXITCODE -ne 0) { throw 'Backend check failed' } } finally { Pop-Location }
