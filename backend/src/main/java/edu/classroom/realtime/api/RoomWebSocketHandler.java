@@ -66,6 +66,8 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     private final RtcSignalingRelay rtc;
     private final ObjectProvider<RoundStatisticsProvider> statistics;
     private final Executor executor;
+    private Executor teacherExecutor;
+    private Executor heartbeatExecutor;
     private final TaskScheduler scheduler;
     private final Clock clock;
     private final String instanceId;
@@ -87,7 +89,20 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         this.dispatcher = dispatcher; this.registry = registry; this.presence = presence; this.rtc = rtc;
         this.statistics = statistics; this.executor = executor; this.scheduler = scheduler;
         this.clock = clock; this.instanceId = instanceId;
+        this.teacherExecutor = executor;
+        this.heartbeatExecutor = executor;
         this.revoker = revoker; this.presenceNotifier = presenceNotifier;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void deliveryExecutors(@Qualifier("teacherDeliveryExecutor") Executor teacher,
+                           @Qualifier("heartbeatExecutor") Executor heartbeat) {
+        this.teacherExecutor = teacher;
+        this.heartbeatExecutor = heartbeat;
+    }
+
+    private Executor deliveryExecutor(Connection connection) {
+        return "TEACHER".equals(connection.context.user().role()) ? teacherExecutor : executor;
     }
 
     @Override
@@ -183,11 +198,13 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         access.requireMember(UUID.fromString(room), connection.context.user(), false);
         var page = catchup.catchupForSubscription(UUID.fromString(room), connection.context.user(), EventCatchupQuery.parse(after, null, "100"));
         unsubscribe(connection);
-        connection.roomId = room;
         connection.ownerId = events.head(UUID.fromString(room)).ownerId();
         connection.deliveredSeq = Long.parseLong(after);
         connection.confirmedSeq = connection.deliveredSeq;
-        connection.head.set(Long.parseLong(page.headSeq()));
+        synchronized (connection.head) {
+            connection.roomId = room;
+            connection.head.set(Long.parseLong(page.headSeq()));
+        }
         connection.membershipSinceSeq = Long.parseLong(page.headSeq());
         connection.membershipScannedSeq = connection.membershipSinceSeq;
         connection.subscription = dispatcher.register(room, seq -> enqueueBatches(connection, room, Long.parseLong(seq)));
@@ -242,14 +259,14 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private void enqueueBatches(Connection connection, String room, long upper) {
-        connection.lock.lock();
-        try {
+        // 广播回调只推进目标序号。与换房共用短锁，避免一个慢连接的数据库查询或发包阻塞全班。
+        synchronized (connection.head) {
             if (!room.equals(connection.roomId) || connection.closed) { return; }
             connection.head.accumulateAndGet(upper, Math::max);
             if (!connection.scanQueued.compareAndSet(false, true)) { return; }
-        } finally { connection.lock.unlock(); }
+        }
         try {
-            executor.execute(() -> scanNextBatch(connection, room));
+            deliveryExecutor(connection).execute(() -> scanNextBatch(connection, room));
         } catch (RuntimeException e) {
             connection.scanQueued.set(false);
             close(connection, 1013, "OVERLOADED");
@@ -398,7 +415,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
 
     private void execute(Connection connection, Runnable action) {
         try {
-            executor.execute(() -> {
+            deliveryExecutor(connection).execute(() -> {
                 connection.lock.lock();
                 try {
                     if (connection.closed) { return; }
@@ -421,11 +438,27 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
 
     public void checkConnections() {
         for (var connection : connections.values()) {
-            execute(connection, () -> {
-                if (!authorized(connection)) { return; }
-                if (clock.millis() - connection.lastHeartbeatAt >= 15_000) { close(connection, 1008, "HEARTBEAT_TIMEOUT"); }
-                else if (connection.roomId != null) { verifyMembership(connection); }
-            });
+            // 慢查询不能让同一连接的巡检逐秒堆积，更不能挤掉答题、举手的推送。
+            if (!connection.checkQueued.compareAndSet(false, true)) continue;
+            try {
+                heartbeatExecutor.execute(() -> {
+                    try {
+                        if (!connection.lock.tryLock()) return;
+                        try {
+                            if (!authorized(connection)) return;
+                            if (clock.millis() - connection.lastHeartbeatAt >= 15_000) {
+                                close(connection, 1008, "HEARTBEAT_TIMEOUT");
+                            } else if (connection.roomId != null) {
+                                verifyMembership(connection);
+                            }
+                        } catch (RuntimeException error) {
+                            close(connection, 1011, "INTERNAL_ERROR");
+                        } finally { connection.lock.unlock(); }
+                    } finally { connection.checkQueued.set(false); }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException full) {
+                connection.checkQueued.set(false); // 下次巡检再试，发送数据时仍然实时校验会话和成员身份。
+            }
         }
     }
 
@@ -455,8 +488,10 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     private void unsubscribe(Connection connection) {
         if (connection.subscription != null) { connection.subscription.close(); connection.subscription = null; }
         String room = connection.roomId;
-        connection.roomId = null;
-        connection.head.set(0);
+        synchronized (connection.head) {
+            connection.roomId = null;
+            connection.head.set(0);
+        }
         connection.inFlight.clear();
         connection.pendingBytes = 0;
         if (room != null) {
@@ -535,6 +570,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         private final LinkedHashSet<String> recentRtc = new LinkedHashSet<>();
         private final AtomicLong head = new AtomicLong();
         private final AtomicBoolean scanQueued = new AtomicBoolean();
+        private final AtomicBoolean checkQueued = new AtomicBoolean();
         private volatile String roomId;
         private volatile boolean closed;
         private volatile long lastHeartbeatAt;

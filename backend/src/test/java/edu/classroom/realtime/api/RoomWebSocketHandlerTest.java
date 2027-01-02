@@ -220,6 +220,20 @@ class RoomWebSocketHandlerTest {
     }
 
     @Test
+    void repeatedHeartbeatTicksQueueOnlyOneCheckPerConnection() throws Exception {
+        var client = connect(student);
+        executor.drain();
+        org.mockito.Mockito.clearInvocations(sessions);
+        handler.checkConnections();
+        handler.checkConnections();
+        executor.drain();
+        org.mockito.Mockito.verify(sessions).valid(client.context);
+        handler.checkConnections();
+        executor.drain();
+        org.mockito.Mockito.verify(sessions, org.mockito.Mockito.times(2)).valid(client.context);
+    }
+
+    @Test
     void sharedSessionRevocationHasPriorityOverAnIdleHeartbeatTimeout() throws Exception {
         var client = connect(student);
         when(sessions.valid(client.context)).thenReturn(false);

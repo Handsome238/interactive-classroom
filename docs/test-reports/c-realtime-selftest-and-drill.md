@@ -142,7 +142,7 @@ node tools/metrics-snapshot.mjs
    - 核对：业务 HTTP 正常返回 `200/201`；双实例 `/actuator/health/readiness` 仍为 `healthy`（不因 RabbitMQ 中断被重启）。
 4. **观察积压与 2 秒补偿行为**：
    - 运行 4.1 入口 A/B，确认 `outbox` 出现 `status IN ('PENDING','CLAIMED')`、`attempts >= 1`、`last_error_code`（如 `PUBLISH_ERROR` / `CONFIRM_TIMEOUT`），`classroom_outbox_pending > 0`、`classroom_outbox_oldest_age_seconds > 0`。
-   - **说明**：对于本实例已有活跃 WS 订阅的课堂，`MissingEventReconciler` 每 2 秒核对 `classroom_writer.last_seq` 并从 MySQL 补发事件，即使 RabbitMQ 暂停期间客户端也会被追齐至 `S1`；但 `outbox` 仍会忠实保留积压直到 RabbitMQ 确认接收。
+   - **说明**：对于本实例已有活跃 WS 订阅的课堂，`MissingEventReconciler` 按应用配置每 100 毫秒核对 `classroom_writer.last_seq` 并从 MySQL 补发事件，即使 RabbitMQ 暂停期间客户端也会被追齐至 `S1`；但 `outbox` 仍会忠实保留积压直到 RabbitMQ 确认接收。
 5. **恢复 RabbitMQ 并等待退避重发**：
    - 执行 `docker compose unpause rabbitmq`。
    - `OutboxPublisher` 失败退避序列为 **`1, 2, 5, 10, 30` 秒**（单条记录退避上限 30 秒，租约 15 秒）；恢复后最多等待约 30 秒即可完成全部补发并标记 `PUBLISHED`。
@@ -161,7 +161,7 @@ node tools/metrics-snapshot.mjs
    - 执行 `powershell -File tools/fault-app.ps1 -Instance app-a -Action stop` 或 `node tools/fault-drill.mjs --scenario app-node --instance app-a`，记下故障发生时刻 `T_fault`。
 3. **跨节点续接 `app-b`**：
    - 客户端在 `app-b` 使用原 `SID` 会话重连 `/ws/v1` 并发送 `subscribe(afterSeq=<客户端已确认序号>)`（如收到 `4408` 则先调 `API-22` 获取 `throughSeq` 再重订）。
-   - 若 `app-a` 停机瞬间正持有某条 `outbox` 记录的 `CLAIMED` 租约，`app-b` 会在 `lease_until`（15 秒）到期后自动接管投递；同时 `app-b` 上的 `MissingEventReconciler` 每 2 秒巡检 `classroom_writer.last_seq`，且 `subscribe` 注册后会立即重读已提交上界，客户端无需等待 15 秒租约即可直接从 MySQL 追平至最新序号。
+   - 若 `app-a` 停机瞬间正持有某条 `outbox` 记录的 `CLAIMED` 租约，`app-b` 会在 `lease_until`（15 秒）到期后自动接管投递；同时 `app-b` 上的 `MissingEventReconciler` 按应用配置每 100 毫秒巡检 `classroom_writer.last_seq`，且 `subscribe` 注册后会立即重读已提交上界，客户端无需等待 15 秒租约即可直接从 MySQL 追平至最新序号。
 4. **恢复计时与核对（目标 30 秒内）**：
    - 记录客户端在 `app-b` 收到 `subscribed` 并追平至 `classroom_writer.last_seq` 且页面状态一致的时刻 `T_recover`，确认 `T_recover - T_fault < 30s`；
    - 在 `app-b` 调用 `API-22`、`API-30`、`API-41` 核对原 `answerId` 存在、无重复事件、轮次与统计 `throughSeq >= S1`；

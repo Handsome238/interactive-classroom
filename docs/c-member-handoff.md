@@ -1,13 +1,13 @@
 # C 成员交接说明
 
-C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、RabbitMQ 跨实例扇出、2 秒上界补偿巡检、WebSocket `/ws/v1` 实时网关、15 类持久化事件权限投影、HTTP 补齐接口 `API-41`、背压控制及全局限流降级。接口契约沿用 `docs/spec/openapi.json`，未变更前端生成类型。
+C 负责的模块为 `edu.classroom.realtime`，涵盖 Outbox 可靠发布器、RabbitMQ 跨实例扇出、100 毫秒活跃课堂上界巡检、WebSocket `/ws/v1` 实时网关、15 类持久化事件权限投影、HTTP 补齐接口 `API-41`、背压控制及全局限流降级。接口契约沿用 `docs/spec/openapi.json`，未变更前端生成类型。
 
 ## 已完成的功能
 
 | 模块/入口 | 实现内容 |
 |---|---|
 | `OutboxPublisher` / `OutboxRepository` | 每 50ms 领取待发或租约到期批次（每批最多 100 条、15 秒租约、租约栅栏防旧持有者覆盖），仅投递 6 个元数据字段到 `classroom.events.v1`（`room.<roomId>`），启用 publisher confirm 与 mandatory；失败按 `1, 2, 5, 10, 30` 秒退避重试 |
-| `RoomEventRabbitListener` / `MissingEventReconciler` | 消费各实例独立队列 `classroom.gateway.<instanceId>` 并手动 `ack`，触发 `RoomWakeupDispatcher`（锁外回调防锁反转，同时在锁内追踪 `inFlight` 正在分发上界，确保新订阅不错过末条通知）；对本实例有活跃订阅的课堂每 2 秒核对 `classroom_writer.last_seq` 补偿唤醒 |
+| `RoomEventRabbitListener` / `MissingEventReconciler` | 消费各实例独立队列 `classroom.gateway.<instanceId>` 并手动 `ack`，触发 `RoomWakeupDispatcher`（锁外回调防锁反转，同时在锁内追踪 `inFlight` 正在分发上界，确保新订阅不错过末条通知）；对本实例有活跃订阅的课堂按应用配置每 100 毫秒核对 `classroom_writer.last_seq` 补偿唤醒 |
 | `API-41` (`GET /api/v1/rooms/{roomId}/events`) | 游标补齐、保留窗口检查（`CURSOR_AHEAD` 409、`CURSOR_EXPIRED` 410、`VALIDATION_FAILED` 400）、`LEFT` 保留回放访问权、`KICKED` 返回 403；空可见批次仍推进 `scannedThroughSeq` |
 | `EventVisibilityProjector` | 15 类持久化事件出站投影：学生隐藏 `ROUND_CREATED`、`MEMBER_KICKED` 及他人私有事件；裁剪 `joinCode` 与 `solution`；按 `round_eligibility` 重排选项；历史 `ROUND_REVEALED` 前的 `ANSWER_ACCEPTED.answer.isCorrect` 保持 `null` |
 | `/ws/v1` 网关 (`RoomWebSocketHandler`) | 基于 `SID` 会话与 `OriginFilter` 握手；发送 `server.hello`；处理 `subscribe`、`unsubscribe`、`ack`、`ping`/`pong`；拒绝二进制帧（`1008`）；15 秒无心跳断开；采用公平连接锁与逐批调度发送（单批最多 100 条且不超过 256KiB），批次间允许入站 `ack` 及时释放窗口；未确认达到 **32 批**或 **1MiB** 时下发 `sync.required(BUFFER_OVERFLOW)` 并关闭为 **`4408`** |

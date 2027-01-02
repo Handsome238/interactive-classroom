@@ -74,7 +74,8 @@ public class EventCatchupService {
         if (!user.userId().equals(head.ownerId()) && !raw.isEmpty()) {
             var openedRounds = raw.stream().filter(event -> event.type() == EventType.ROUND_OPENED)
                     .map(event -> event.payload().at("/round/roundId").asText()).collect(Collectors.toSet());
-            boolean hasAnswers = raw.stream().anyMatch(event -> event.type() == EventType.ANSWER_ACCEPTED);
+            boolean hasAnswers = raw.stream().anyMatch(event -> event.type() == EventType.ANSWER_ACCEPTED
+                    && user.userId().equals(event.payload().path("userId").asText()));
             boolean hasCallText = raw.stream().anyMatch(event -> event.type() == EventType.CALL_TEXT);
             context = new EventProjectionContext(hasAnswers ? repository.revealedAtSequences(roomId, headSeq) : Map.of(),
                     repository.optionOrders(openedRounds, user.userId()),

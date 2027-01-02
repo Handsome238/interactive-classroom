@@ -15,8 +15,13 @@ import org.springframework.stereotype.Component;
 public class EventVisibilityProjector {
     public Optional<EventView> project(RoomEvent event, SessionUser viewer, String roomOwnerId,
                                        EventProjectionContext context) {
-        ObjectNode payload = event.payload().deepCopy();
         String viewerId = viewer.userId();
+        // 只复制发给本人的作答。大量不可见答案仍参与扫描和游标推进。
+        if (event.type() == edu.classroom.shared.event.EventType.ANSWER_ACCEPTED
+                && !viewerId.equals(roomOwnerId) && !viewerId.equals(event.payload().path("userId").asText())) {
+            return Optional.empty();
+        }
+        ObjectNode payload = event.payload().deepCopy();
         if (viewerId.equals(roomOwnerId)) {
             if (payload.get("round") instanceof ObjectNode round) {
                 round.put("eligible", false);
@@ -44,9 +49,6 @@ public class EventVisibilityProjector {
             }
             case ROUND_CLOSED, ROUND_REVEALED -> true;
             case ANSWER_ACCEPTED -> {
-                if (!viewerId.equals(payload.path("userId").asText())) {
-                    yield false;
-                }
                 var answer = (ObjectNode) payload.path("answer");
                 Long revealedAt = context.revealedAtSeq().get(answer.path("roundId").asText());
                 if (revealedAt == null || revealedAt > event.roomSeq()) {

@@ -12,10 +12,17 @@ public class RoomAccess {
         String owner=owner(roomId);if(!owner.equals(user.userId()) || !user.role().equals("TEACHER")) throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     public void requireMember(UUID roomId,SessionUser user,boolean allowLeft) {
-        if(owner(roomId).equals(user.userId()) && user.role().equals("TEACHER")) return;
-        if(!user.role().equals("STUDENT")) throw new BusinessException(ErrorCode.FORBIDDEN);
-        var states=jdbc.query("SELECT state FROM membership WHERE room_id=? AND user_id=?",(r,n)->r.getString(1),roomId.toString(),user.userId());
-        if(states.isEmpty() || states.get(0).equals("KICKED") || (!allowLeft && !states.get(0).equals("JOINED"))) throw new BusinessException(ErrorCode.FORBIDDEN);
+        var status = jdbc.query("""
+                SELECT c.owner_id,m.state FROM classroom c LEFT JOIN membership m
+                  ON m.room_id=c.room_id AND m.user_id=?
+                WHERE c.room_id=?
+                """, (r,n) -> {
+            if ("TEACHER".equals(user.role())) return user.userId().equals(r.getString(1));
+            String state = r.getString(2);
+            return "STUDENT".equals(user.role()) && ("JOINED".equals(state) || allowLeft && "LEFT".equals(state));
+        }, user.userId(), roomId.toString());
+        if (status.isEmpty()) throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
+        if (!status.get(0)) throw new BusinessException(ErrorCode.FORBIDDEN);
     }
     private String owner(UUID roomId) {
         var owners=jdbc.query("SELECT owner_id FROM classroom WHERE room_id=?",(r,n)->r.getString(1),roomId.toString());

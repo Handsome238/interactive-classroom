@@ -13,11 +13,25 @@ public class RealtimeRuntimeConfiguration {
 
     @Bean
     ThreadPoolTaskExecutor gatewayExecutor() {
+        return pool("gateway-", 8, 512);
+    }
+
+    @Bean
+    ThreadPoolTaskExecutor teacherDeliveryExecutor() {
+        return pool("teacher-delivery-", 2, 256);
+    }
+
+    @Bean
+    ThreadPoolTaskExecutor heartbeatExecutor() {
+        return pool("heartbeat-", 2, 512);
+    }
+
+    private ThreadPoolTaskExecutor pool(String prefix, int threads, int capacity) {
         var executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(4);
-        executor.setMaxPoolSize(4);
-        executor.setQueueCapacity(256);
-        executor.setThreadNamePrefix("gateway-");
+        executor.setCorePoolSize(threads);
+        executor.setMaxPoolSize(threads);
+        executor.setQueueCapacity(capacity);
+        executor.setThreadNamePrefix(prefix);
         return executor;
     }
 

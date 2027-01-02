@@ -103,7 +103,8 @@ app:
     outbox-batch-size: 100
     outbox-lease-seconds: 15
     outbox-poll-ms: 50
-    reconcile-ms: 2000
+    # 仅查询有订阅的课堂，一次读取所有上界。消息确认积压时也能及时显示举手。
+    reconcile-ms: 100
   replay:
     # 历史快照只追加：累计 200 个事件或关键状态切换后补充生成，供回放定位。
     snapshot-enabled: ${REPLAY_SNAPSHOT_ENABLED:true}

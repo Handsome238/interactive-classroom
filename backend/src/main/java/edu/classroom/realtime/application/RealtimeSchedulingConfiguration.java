@@ -17,7 +17,7 @@ public class RealtimeSchedulingConfiguration {
         @Bean
         ThreadPoolTaskScheduler realtimeTaskScheduler() {
             var scheduler = new ThreadPoolTaskScheduler();
-            // Broker confirm 等待不能阻塞两秒补偿任务。
+            // Broker confirm 等待不能阻塞活跃课堂的补偿任务。
             scheduler.setPoolSize(2);
             scheduler.setThreadNamePrefix("realtime-");
             return scheduler;
