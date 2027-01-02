@@ -36,6 +36,23 @@ public class RoomEventRepository {
                 .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
     }
 
+    /** 实时订阅单次快照读：合并成员权限、写序号上界与最早保留序号，减少高频推送时的数据库往返。 */
+    public SubscriptionState subscriptionState(UUID roomId, String userId) {
+        return jdbc.query("""
+            SELECT c.owner_id, m.state, w.last_seq,
+                   (SELECT MIN(e.room_seq) FROM room_event e WHERE e.room_id = c.room_id) AS first_seq
+            FROM classroom c
+            JOIN classroom_writer w ON w.room_id = c.room_id
+            LEFT JOIN membership m ON m.room_id = c.room_id AND m.user_id = ?
+            WHERE c.room_id = ?
+            """, (rs, row) -> {
+                Object first = rs.getObject("first_seq");
+                return new SubscriptionState(rs.getString("owner_id"), rs.getString("state"),
+                        rs.getLong("last_seq"), first == null ? null : ((Number) first).longValue());
+            }, userId, roomId.toString())
+                .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.ROOM_NOT_FOUND));
+    }
+
     public Long earliestAvailable(UUID roomId) {
         return jdbc.queryForObject("SELECT MIN(room_seq) FROM room_event WHERE room_id = ?", Long.class, roomId.toString());
     }
@@ -127,5 +144,8 @@ public class RoomEventRepository {
     }
 
     public record RoomHead(String ownerId, long lastSeq) {
+    }
+
+    public record SubscriptionState(String ownerId, String memberState, long lastSeq, Long firstSeq) {
     }
 }

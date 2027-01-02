@@ -34,7 +34,12 @@ public class RoomStateApplier {
             case ROUND_CREATED, ROUND_OPENED -> {
                 var round = value(payload.path("round"), RoundViews.Round.class);
                 state.rounds.put(round.roundId(), round);
-                if (event.type() == EventType.ROUND_OPENED) state.activeRoundId = round.roundId();
+                if (event.type() == EventType.ROUND_OPENED) {
+                    // 回放定位只会向前应用事件，投影只读取当前轮的答案。旧轮次由目标序号之前
+                    // 的快照和事件重建，不能在后续每份快照里重复保存全部历史答案。
+                    if (!round.roundId().equals(state.activeRoundId)) state.answers.clear();
+                    state.activeRoundId = round.roundId();
+                }
             }
             case ROUND_CLOSED -> transition(state, payload, "CLOSED", null);
             case ROUND_REVEALED -> transition(state, payload, "REVEALED", value(payload.path("solution"), RoundViews.Solution.class));

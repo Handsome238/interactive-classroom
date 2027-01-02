@@ -55,8 +55,17 @@ class AuthControllerTest {
     @Test void loginPersistsSharedSessionAndLogoutRevokesIt() throws Exception {
         var login=login();
         mvc.perform(get("/api/v1/auth/me").cookie(login.cookie())).andExpect(status().isOk()).andExpect(jsonPath("$.data.displayName").value("测试教师"));
-        mvc.perform(post("/api/v1/auth/logout").cookie(login.cookie()).header("X-CSRF-Token",login.csrf())).andExpect(status().isOk());
-        mvc.perform(get("/api/v1/auth/me").cookie(login.cookie())).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTH_REQUIRED"));
+        // 再次登录时销毁旧会话并签发新会话，旧 Cookie 不可继续访问。
+        var relogin=mvc.perform(post("/api/v1/auth/login").cookie(login.cookie()).header("X-CSRF-Token",login.csrf())
+            .contentType("application/json").content(mapper.writeValueAsString(new AuthController.LoginRequest("teacher01",PASSWORD))))
+            .andExpect(status().isOk()).andReturn();
+        var rotated=relogin.getResponse().getCookie("SID");
+        String rotatedCsrf=mapper.readTree(relogin.getResponse().getContentAsString()).at("/data/csrfToken").asText();
+        assertThat(rotated).isNotNull();assertThat(rotated.getValue()).isNotEqualTo(login.cookie().getValue());
+        mvc.perform(get("/api/v1/auth/me").cookie(login.cookie())).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/auth/me").cookie(rotated)).andExpect(status().isOk());
+        mvc.perform(post("/api/v1/auth/logout").cookie(rotated).header("X-CSRF-Token",rotatedCsrf)).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/auth/me").cookie(rotated)).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTH_REQUIRED"));
     }
     @Test void absoluteExpiryIsEnforcedEvenWhenSessionHasRecentActivity() throws Exception {
         var login=login();

@@ -40,7 +40,13 @@ public class AuthController {
         var account=users.findByUsername(body.username());
         boolean valid=passwords.matches(body.password(),account.map(UserRepository.Account::passwordHash).orElse(dummyHash));
         if(account.isEmpty() || !valid) { rateLimits.recordLoginFailure(body.username(),req.getRemoteAddr());throw new BusinessException(ErrorCode.AUTH_FAILED); }
-        var user=account.get().user(); req.getSession(); req.changeSessionId();
+        var user=account.get().user();
+        var existing=req.getSession(false);
+        if(existing!=null && existing.getAttribute(EXPIRES_AT)!=null) {
+            String previousId=existing.getId(); existing.invalidate(); events.publishEvent(new SessionRevoked(previousId)); req.getSession(true);
+        } else {
+            req.getSession(); req.changeSessionId();
+        }
         var expires=Instant.now().plusSeconds(8*3600); req.getSession().setAttribute(EXPIRES_AT,expires);req.getSession().setMaxInactiveInterval(8*3600);
         var context=SecurityContextHolder.createEmptyContext();
         context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(user,null,List.of(new SimpleGrantedAuthority("ROLE_"+user.role()))));

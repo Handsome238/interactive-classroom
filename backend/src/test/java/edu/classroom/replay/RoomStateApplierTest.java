@@ -42,6 +42,30 @@ class RoomStateApplierTest {
     }
 
     @Test
+    void openingNextRoundBoundsSnapshotWithoutChangingEarlierReplay() {
+        var state = new RoomState();
+        var codec = new RoomStateCodec(mapper);
+        apply(state, 1, EventType.ROUND_OPENED, Map.of("round", round("OPEN", 2, null)));
+        apply(state, 2, EventType.ANSWER_ACCEPTED, Map.of("userId", studentId, "answer", answer("2", true)));
+        apply(state, 3, EventType.ROUND_CLOSED, Map.of("roundId", roundId, "version", 3));
+        String second = UUID.randomUUID().toString();
+        var draft = round("DRAFT", 1, null);
+        draft.put("roundId", second);
+        apply(state, 4, EventType.ROUND_CREATED, Map.of("round", draft));
+        String previous = codec.write(state);
+        assertThat(state.answers).hasSize(1);
+        var next = round("OPEN", 2, null);
+        next.put("roundId", second);
+        apply(state, 5, EventType.ROUND_OPENED, Map.of("round", next));
+        assertThat(codec.read(codec.write(state)).answers).isEmpty();
+        assertThat(state.rounds).containsKeys(roundId, second);
+        assertThat(state.activeRoundId).isEqualTo(second);
+        var earlier = codec.read(previous);
+        assertThat(earlier.activeRoundId).isEqualTo(roundId);
+        assertThat(earlier.answers).singleElement().satisfies(a -> assertThat(a.userId()).isEqualTo(studentId));
+    }
+
+    @Test
     void revealIsTheOnlyMomentTheSolutionBecomesVisible() {
         var state = new RoomState();
         apply(state, 1, EventType.ROUND_OPENED, Map.of("round", round("OPEN", 2, null)));

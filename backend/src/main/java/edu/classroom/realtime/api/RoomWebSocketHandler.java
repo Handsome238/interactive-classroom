@@ -73,6 +73,7 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     private final String instanceId;
     private final ConcurrentHashMap<String, Connection> connections = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> statisticsQueued = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, RoomMembershipScan> membershipScans = new ConcurrentHashMap<>();
 
     public RoomWebSocketHandler(ObjectMapper mapper, GatewaySessionVerifier sessions, RoomAccess access,
                                 RoomEventRepository events, EventCatchupService catchup, RoomWakeupDispatcher dispatcher,
@@ -201,12 +202,17 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         connection.ownerId = events.head(UUID.fromString(room)).ownerId();
         connection.deliveredSeq = Long.parseLong(after);
         connection.confirmedSeq = connection.deliveredSeq;
+        long initialSeq = Long.parseLong(page.headSeq());
         synchronized (connection.head) {
             connection.roomId = room;
-            connection.head.set(Long.parseLong(page.headSeq()));
+            connection.head.set(initialSeq);
         }
-        connection.membershipSinceSeq = Long.parseLong(page.headSeq());
-        connection.membershipScannedSeq = connection.membershipSinceSeq;
+        connection.membershipSinceSeq = initialSeq;
+        membershipScans.compute(room, (key, existing) -> {
+            if (existing == null) { return new RoomMembershipScan(initialSeq); }
+            existing.subscribers.incrementAndGet();
+            return existing;
+        });
         connection.subscription = dispatcher.register(room, seq -> enqueueBatches(connection, room, Long.parseLong(seq)));
         long latestSeq = events.head(UUID.fromString(room)).lastSeq();
         long targetHead = Math.max(Math.max(Long.parseLong(page.headSeq()), latestSeq), connection.head.get());
@@ -306,40 +312,38 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private void processMembershipChanges(Connection source, String room, long upper) {
-        long cursor;
-        RoomWakeupDispatcher.Subscription subscription;
-        source.lock.lock();
+        if (source.closed || !room.equals(source.roomId)) { return; }
+        var scan = membershipScans.get(room);
+        if (scan == null || scan.scannedSeq >= upper) { return; }
+        // 按课堂串行扫描成员变更，避免同课堂所有学生连接重复查询 room_event；不持有单连接锁，避免与撤权死锁。
+        scan.lock.lock();
         try {
-            if (source.closed || !room.equals(source.roomId)) { return; }
-            cursor = source.membershipScannedSeq;
-            subscription = source.subscription;
-        } finally { source.lock.unlock(); }
-        UUID roomId = UUID.fromString(room);
-        while (cursor < upper) {
-            var changes = events.membershipChanges(roomId, cursor, upper, 100);
-            if (changes.isEmpty()) { break; }
-            for (var event : changes) {
-                String userId = event.payload().path("userId").asText();
-                if (event.type() == EventType.MEMBER_KICKED) {
-                    revoker.revokeRoomUser(roomId, userId);
-                } else {
-                    for (var peer : connections.values()) {
-                        peer.lock.lock();
-                        try {
-                            if (room.equals(peer.roomId) && userId.equals(peer.context.user().userId())
-                                    && event.roomSeq() > peer.membershipSinceSeq) { unsubscribeAndNotify(peer); }
-                        } finally { peer.lock.unlock(); }
+            long cursor = scan.scannedSeq;
+            if (cursor >= upper) { return; }
+            UUID roomId = UUID.fromString(room);
+            while (cursor < upper) {
+                var changes = events.membershipChanges(roomId, cursor, upper, 100);
+                if (changes.isEmpty()) { break; }
+                for (var event : changes) {
+                    String userId = event.payload().path("userId").asText();
+                    if (event.type() == EventType.MEMBER_KICKED) {
+                        revoker.revokeRoomUser(roomId, userId);
+                    } else {
+                        for (var peer : connections.values()) {
+                            peer.lock.lock();
+                            try {
+                                if (room.equals(peer.roomId) && userId.equals(peer.context.user().userId())
+                                        && event.roomSeq() > peer.membershipSinceSeq) { unsubscribeAndNotify(peer); }
+                            } finally { peer.lock.unlock(); }
+                        }
                     }
                 }
+                cursor = changes.get(changes.size() - 1).roomSeq();
             }
-            cursor = changes.get(changes.size() - 1).roomSeq();
-        }
-        source.lock.lock();
-        try {
-            if (source.subscription == subscription) {
-                source.membershipScannedSeq = Math.max(source.membershipScannedSeq, upper);
+            if (upper > scan.scannedSeq) {
+                scan.scannedSeq = upper;
             }
-        } finally { source.lock.unlock(); }
+        } finally { scan.lock.unlock(); }
     }
 
     private void sendBatches(Connection connection, long upper) {
@@ -495,6 +499,8 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         connection.inFlight.clear();
         connection.pendingBytes = 0;
         if (room != null) {
+            membershipScans.computeIfPresent(room, (key, existing) ->
+                    existing.subscribers.decrementAndGet() <= 0 ? null : existing);
             var snapshot = presence.disconnect(room, connection.context.user().userId(), instanceId, connection.id);
             if (!snapshot.online() && !connection.context.user().userId().equals(connection.ownerId)) {
                 presenceChanged(room, connection.ownerId, connection.context.user().userId(), false);
@@ -578,7 +584,6 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
         private volatile long deliveredSeq;
         private long confirmedSeq;
         private volatile long membershipSinceSeq;
-        private volatile long membershipScannedSeq;
         private int pendingBytes;
         private int rtcViolations;
         private RoomWakeupDispatcher.Subscription subscription;
@@ -589,4 +594,14 @@ public class RoomWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private record InFlightBatch(long throughSeq, int bytes) { }
+
+    private static final class RoomMembershipScan {
+        private final java.util.concurrent.locks.ReentrantLock lock = new java.util.concurrent.locks.ReentrantLock();
+        private final java.util.concurrent.atomic.AtomicInteger subscribers = new java.util.concurrent.atomic.AtomicInteger(1);
+        private volatile long scannedSeq;
+
+        private RoomMembershipScan(long initialSeq) {
+            this.scannedSeq = initialSeq;
+        }
+    }
 }

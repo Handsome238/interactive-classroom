@@ -17,8 +17,18 @@ import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.*;
 import org.springframework.security.web.context.*;
 import org.springframework.security.web.csrf.*;
+import org.springframework.session.config.SessionRepositoryCustomizer;
+import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 @Configuration @EnableMethodSecurity
 public class SecurityConfiguration {
+    @Bean SessionRepositoryCustomizer<JdbcIndexedSessionRepository> fixedLifetimeSessions() {
+        // 登录后会话按固定 8 小时到期，普通请求无需只为刷新 LAST_ACCESS_TIME 触发数据库写事务。
+        return sessions -> sessions.setUpdateSessionQuery("""
+            UPDATE %TABLE_NAME%
+            SET SESSION_ID = ?, LAST_ACCESS_TIME = ?, MAX_INACTIVE_INTERVAL = ?, EXPIRY_TIME = ?, PRINCIPAL_NAME = ?
+            WHERE PRIMARY_ID = ? AND (PRINCIPAL_NAME IS NULL OR MAX_INACTIVE_INTERVAL < 28800)
+            """);
+    }
     @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(12); }
     @Bean CsrfTokenRepository csrfRepository() { return new HttpSessionCsrfTokenRepository(); }
     @Bean SecurityContextRepository securityContextRepository() { return new HttpSessionSecurityContextRepository(); }

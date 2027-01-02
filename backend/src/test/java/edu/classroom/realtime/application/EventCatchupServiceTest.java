@@ -42,6 +42,51 @@ class EventCatchupServiceTest {
     }
 
     @Test
+    void sharedAnswerPageKeepsProjectionAndRevocationPerConnection() {
+        var teacher = new SessionUser(db.ownerId, "教师", "TEACHER");
+        for (int seq = 1; seq <= 4; seq++) {
+            String user = seq == 2 ? student.userId() : UUID.randomUUID().toString();
+            db.addRawEvent(seq, EventType.ANSWER_ACCEPTED, """
+                    {"userId":"%s","answer":{"roundId":"r","isCorrect":true}}
+                    """.formatted(user));
+        }
+        var query = query("0", "4", "100");
+        var own = service.catchupForSubscription(room, student, query);
+        assertThat(own.events()).hasSize(1);
+        assertThat(own.events().get(0).payload().at("/answer/isCorrect").isNull()).isTrue();
+        assertThat(own.scannedThroughSeq()).isEqualTo("4");
+        var all = service.catchupForSubscription(room, teacher, query);
+        assertThat(all.events()).hasSize(4);
+        assertThat(all.events().get(1).payload().at("/answer/isCorrect").asBoolean()).isTrue();
+        verify(repository, times(1)).scan(room, 0, 4, 100);
+        db.jdbc.update("UPDATE membership SET state='KICKED' WHERE room_id=? AND user_id=?", db.roomId, student.userId());
+        assertThatThrownBy(() -> service.catchupForSubscription(room, student, query))
+                .isInstanceOf(edu.classroom.shared.api.BusinessException.class);
+    }
+
+    @Test
+    void sharedRoomTailSupportsDifferentSubRangesAndSharedRevealLookup() {
+        var other = new SessionUser(UUID.randomUUID().toString(), "另一名学生", "STUDENT");
+        db.jdbc.update("INSERT INTO membership VALUES (?, ?, 'JOINED')", db.roomId, other.userId());
+        db.addRawEvent(1, EventType.ROOM_STARTED, "{\"room\":{\"joinCode\":\"123456\"}}");
+        db.addRawEvent(2, EventType.ANSWER_ACCEPTED, """
+                {"userId":"%s","answer":{"roundId":"r1","isCorrect":true}}
+                """.formatted(student.userId()));
+        db.addRawEvent(3, EventType.ANSWER_ACCEPTED, """
+                {"userId":"%s","answer":{"roundId":"r1","isCorrect":false}}
+                """.formatted(other.userId()));
+        var first = service.catchupForSubscription(room, student, query("0", "3", "100"));
+        assertThat(first.events()).hasSize(2);
+        assertThat(first.events().get(0).payload().at("/room/joinCode").isNull()).isTrue();
+        assertThat(first.events().get(1).payload().at("/answer/isCorrect").isNull()).isTrue();
+        var subRange = service.catchupForSubscription(room, other, query("1", "3", "100"));
+        assertThat(subRange.events()).hasSize(1);
+        assertThat(subRange.events().get(0).roomSeq()).isEqualTo("3");
+        verify(repository, times(1)).scan(room, 0, 3, 100);
+        verify(repository, times(1)).revealedAtSequences(room, 3);
+    }
+
+    @Test
     void emptyClassroomAllowsZeroCursorAndCountsSuccessfulCatchup() {
         var page = service.catchup(room, student, query("0", null, null));
         assertThat(page.events()).isEmpty();

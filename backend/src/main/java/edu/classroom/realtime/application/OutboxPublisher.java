@@ -41,6 +41,7 @@ public class OutboxPublisher {
     private final OutboxBackoffPolicy backoff = new OutboxBackoffPolicy();
     private final AtomicReference<OutboxMetricsSnapshot> metrics =
             new AtomicReference<>(new OutboxMetricsSnapshot(0, 0));
+    private long lastMetricsRefreshMillis = Long.MIN_VALUE;
 
     @Autowired
     public OutboxPublisher(OutboxRepository repository, RabbitTemplate rabbit, ObjectMapper mapper,
@@ -68,8 +69,10 @@ public class OutboxPublisher {
 
     @Scheduled(fixedDelayString = "${app.realtime.outbox-poll-ms:50}", scheduler = "realtimeTaskScheduler")
     public void publishOnce() {
+        boolean active = false;
         try {
             var events = repository.claimBatch(instanceId, properties.getOutboxBatchSize(), properties.getOutboxLeaseSeconds());
+            active = !events.isEmpty();
             // 整批先发送，再等待各自 confirm，避免逐条超时耗尽后续记录的租约。
             var confirmed = new java.util.ArrayList<ClaimedEvent>();
             var publications = events.stream()
@@ -90,7 +93,12 @@ public class OutboxPublisher {
             }
             repository.markConfirmed(confirmed);
         } finally {
-            metrics.set(repository.metricsSnapshot());
+            long now = clock.millis();
+            if (active || lastMetricsRefreshMillis == Long.MIN_VALUE
+                    || metrics.get().pendingAndClaimed() > 0 || now - lastMetricsRefreshMillis >= 500) {
+                metrics.set(repository.metricsSnapshot());
+                lastMetricsRefreshMillis = now;
+            }
         }
     }
 
