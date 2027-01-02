@@ -12,8 +12,13 @@ public class ClassroomWriter {
     /** 业务服务先开启事务，再锁课堂；所得数据库时间用于截止判断。 */
     @Transactional(propagation=Propagation.MANDATORY)
     public Instant lock(UUID roomId) {
+        return lockPosition(roomId).now();
+    }
+    public record Position(long lastSeq, Instant now) {}
+    @Transactional(propagation=Propagation.MANDATORY)
+    public Position lockPosition(UUID roomId) {
         var rows=jdbc.query("SELECT last_seq FROM classroom_writer WHERE room_id=? FOR UPDATE",(r,n)->r.getLong(1),roomId.toString());
         if(rows.isEmpty()) throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
-        return jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(3)",(r,n)->r.getTimestamp(1).toInstant());
+        return new Position(rows.get(0), jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(3)",(r,n)->r.getTimestamp(1).toInstant()));
     }
 }

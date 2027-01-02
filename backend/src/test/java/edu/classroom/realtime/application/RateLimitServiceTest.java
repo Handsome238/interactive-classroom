@@ -24,6 +24,19 @@ class RateLimitServiceTest {
         return new RateLimitService(new RedisFallback(template, properties, clock), clock);
     }
 
+    @Test
+    void batchAndSingleAnswersShareQuotasWithoutBlockingOtherStudents() {
+        var limits = service(false);
+        for (int i = 0; i < 5; i++) limits.acquire(RateLimitScenario.ANSWER_SUBMIT, "full");
+        var group = java.util.List.of("full", "free");
+        assertThat(limits.acquireAnswers(group)).containsOnlyKeys("full");
+        for (int i = 0; i < 4; i++) limits.acquire(RateLimitScenario.ANSWER_SUBMIT, "free");
+        assertThatThrownBy(() -> limits.acquire(RateLimitScenario.ANSWER_SUBMIT, "free"))
+                .isInstanceOf(RateLimitedException.class);
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(limits.acquireAnswers(group)).isEmpty();
+    }
+
     @ParameterizedTest
     @EnumSource(value = RateLimitScenario.class, names = "RTC_SIGNALING", mode = EnumSource.Mode.EXCLUDE)
     void normalFixedWindowRejectsExcessAndExpires(RateLimitScenario scenario) {

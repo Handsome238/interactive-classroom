@@ -115,9 +115,12 @@ public class RoundRepository {
                 (r, n) -> r.getString(1), roomId.toString());
     }
 
-    public void freeze(UUID roundId, String userId, List<String> optionOrder) {
-        jdbc.update("INSERT INTO round_eligibility(round_id,user_id,option_order) VALUES(?,?,?)",
-                roundId.toString(), userId, json(optionOrder));
+    public void freezeAll(UUID roundId, Map<String, List<String>> orders) {
+        if (orders.isEmpty()) return;
+        var args = new ArrayList<Object>();
+        orders.forEach((userId, order) -> Collections.addAll(args, roundId.toString(), userId, json(order)));
+        jdbc.update("INSERT INTO round_eligibility(round_id,user_id,option_order) VALUES "
+                + String.join(",", Collections.nCopies(orders.size(), "(?,?,?)")), args.toArray());
     }
 
     public boolean eligible(UUID roundId, String userId) {

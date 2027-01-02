@@ -8,6 +8,8 @@ import java.time.Clock;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -43,6 +45,37 @@ public class RateLimitService {
         end
         return 0
         """, Long.class);
+    // 同一 hash slot。每个学生独立检查和扣减原有固定窗口，某人超额不会影响同批其他人。
+    private static final DefaultRedisScript<List> ANSWERS = new DefaultRedisScript<>("""
+        local waits = {}
+        local limit, window = tonumber(ARGV[1]), tonumber(ARGV[2])
+        for i, key in ipairs(KEYS) do
+          if tonumber(redis.call('GET', key) or '0') >= limit then
+            waits[i] = math.max(1, math.ceil(redis.call('PTTL', key)/1000))
+          else
+            if redis.call('INCR', key) == 1 then redis.call('PEXPIRE', key, window) end
+            waits[i] = 0
+          end
+        end
+        return waits
+        """, List.class);
+
+    public Map<String, Long> acquireAnswers(List<String> students) {
+        if (students.isEmpty()) return Map.of();
+        var scenario = RateLimitScenario.ANSWER_SUBMIT;
+        var keys = students.stream().map(id -> key(scenario, id)).toList();
+        var shadow = keys.stream().map(k -> local(scenario, List.of(k), "consume")).toList();
+        var result = redis.execute(template -> template.execute(ANSWERS, keys,
+                Integer.toString(scenario.limit()), Long.toString(scenario.windowMs())));
+        List<?> waits = result.available() && result.value() != null ? result.value() : shadow;
+        var denied = new HashMap<String, Long>();
+        for (int i = 0; i < students.size(); i++) {
+            long seconds = ((Number) waits.get(i)).longValue();
+            if (seconds > 0) denied.put(students.get(i), seconds);
+        }
+        return denied;
+    }
+
     private final RedisFallback redis;
     private final Clock clock;
     private final ConcurrentHashMap<String, Bucket> local = new ConcurrentHashMap<>();

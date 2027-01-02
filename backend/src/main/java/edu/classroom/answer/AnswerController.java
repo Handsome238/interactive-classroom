@@ -18,7 +18,10 @@ public class AnswerController {
     private final CurrentUser current;
     private final AnswerService answers;
 
-    public AnswerController(CurrentUser current, AnswerService answers) {
+    private final AnswerIngress ingress;
+
+    public AnswerController(CurrentUser current, AnswerService answers, AnswerIngress ingress) {
+        this.ingress = ingress;
         this.current = current; this.answers = answers;
     }
 
@@ -26,7 +29,7 @@ public class AnswerController {
     public ResponseEntity<ApiResponse<JsonNode>> submit(@PathVariable UUID roomId, @PathVariable UUID roundId,
             @RequestHeader("Idempotency-Key") UUID key, @Valid @RequestBody Submit input) {
         var user = current.student();
-        var submitted = answers.submit(roomId, roundId, user, key, input);
+        var submitted = ingress.submit(roomId, roundId, user, key, input);
         // 同键重放由 MutationResponse 返回 200；不同键命中同一份已有答案同样属于"逻辑重复成功"。
         return MutationResponse.of(submitted.result(), submitted.logicalReplay() ? 200 : 201);
     }

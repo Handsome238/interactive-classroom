@@ -86,10 +86,11 @@ public class RoundService {
 
                     var students = rounds.eligibleStudentIds(roomId);
                     var optionIds = row.options().stream().map(RoundViews.Option::optionId).toList();
+                    var orders = new java.util.LinkedHashMap<String, List<String>>();
                     for (String studentId : students) {
-                        // 每人一个冻结顺序；即使不勾选乱序也写原顺序，读取路径只认这一份值。
-                        rounds.freeze(roundId, studentId, optionOrder.order(optionIds, studentId, roundId.toString(), row.shuffleOptions()));
+                        orders.put(studentId, optionOrder.order(optionIds, studentId, roundId.toString(), row.shuffleOptions()));
                     }
+                    rounds.freezeAll(roundId, orders);
                     Instant deadline = now.plusSeconds(row.durationSeconds());
                     rounds.open(roundId, now, deadline, students.size());
 

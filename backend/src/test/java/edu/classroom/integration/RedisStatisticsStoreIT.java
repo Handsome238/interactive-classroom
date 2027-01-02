@@ -6,6 +6,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.fasterxml.jackson.module.paramnames.ParameterNamesModule;
 import edu.classroom.answer.RedisStatisticsStore;
+import edu.classroom.realtime.application.RateLimitService;
+import edu.classroom.realtime.application.RealtimeProperties;
+import edu.classroom.realtime.application.RedisFallback;
+import edu.classroom.realtime.domain.RateLimitScenario;
+import java.time.Clock;
 import edu.classroom.question.RoundViews;
 import java.time.Duration;
 import java.time.Instant;
@@ -54,6 +59,20 @@ class RedisStatisticsStoreIT {
                 (double) submitted / 3, (double) 1 / submitted,
                 List.of(new RoundViews.OptionCount("opt_a", submitted), new RoundViews.OptionCount("opt_b", 0)),
                 "42", Instant.parse("2026-12-11T10:00:00Z"), "LIVE");
+    }
+
+    @Test
+    void sharedRedisCountsSingleAndGroupedAnswersAcrossNodes() {
+        var props = new RealtimeProperties();
+        props.setRedisEnabled(true);
+        var clock = Clock.systemUTC();
+        var first = new RateLimitService(new RedisFallback(template, props, clock), clock);
+        var second = new RateLimitService(new RedisFallback(template, props, clock), clock);
+        String user = UUID.randomUUID().toString();
+        String other = UUID.randomUUID().toString();
+        first.acquire(RateLimitScenario.ANSWER_SUBMIT, user);
+        for (int i = 1; i < 5; i++) assertThat(first.acquireAnswers(List.of(user))).isEmpty();
+        assertThat(second.acquireAnswers(List.of(other, user))).containsOnlyKeys(user);
     }
 
     @Test

@@ -15,10 +15,62 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class AnswerConsistencyIT extends RoundsTestSupport {
     @Autowired AnswerService answers;
+    @Autowired AnswerBatchWriter batches;
     @Autowired RoundService rounds;
     @Autowired RoomLifecycleService lifecycle;
     @Autowired RoomSnapshotService snapshots;
     private final AnswerModels.Submit choice = new AnswerModels.Submit(List.of("opt_a"));
+
+    @Test
+    void batchRollsBackTogetherAndReplaysEachReceiptIndependently() throws Exception {
+        var ids = openedSingleChoiceRound(List.of(student, otherStudent), 60);
+        var target = new AnswerIngress.Round(UUID.fromString(ids[0]), UUID.fromString(ids[1]));
+        var first = new AnswerIngress.Entry(student, UUID.randomUUID(), choice, UUID.randomUUID().toString());
+        var second = new AnswerIngress.Entry(otherStudent, UUID.randomUUID(), choice, UUID.randomUUID().toString());
+        var entries = List.of(first, second);
+        long before = seq(ids[0]);
+        var tx = new TransactionTemplate(transactions);
+        tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        tx.executeWithoutResult(status -> {
+            assertThat(batches.write(target, entries).accepted()).hasSize(2);
+            assertThat(seq(ids[0])).isEqualTo(before + 2);
+            status.setRollbackOnly();
+        });
+        assertThat(seq(ids[0])).isEqualTo(before);
+        for (var entry : entries) checkAnswerRows(ids[0], entry.key(), 0);
+
+        var result = batches.write(target, entries);
+        assertThat(result.accepted()).containsOnlyKeys(first, second);
+        for (var entry : entries) {
+            var data = result.accepted().get(entry).result().data();
+            assertThat(data.path("isCorrect").isNull()).isTrue();
+            var replay = answers.submit(target.roomId(), target.roundId(), entry.user(), entry.key(), choice);
+            assertThat(replay.result().replayed()).isTrue();
+            assertThat(replay.result().data()).isEqualTo(data);
+            assertThat(jdbc.queryForObject("""
+                    SELECT e.trace_id FROM answer a JOIN room_event e ON e.room_id=a.room_id AND e.room_seq=a.room_seq
+                    JOIN outbox o ON o.event_id=e.event_id WHERE a.answer_id=? AND a.user_id=?
+                    """, String.class, data.path("answerId").asText(), entry.user().userId())).isEqualTo(entry.traceId());
+        }
+        assertThat(batches.write(target, entries).accepted()).isEmpty();
+        assertThat(seq(ids[0])).isEqualTo(before + 2);
+    }
+
+    @Test
+    void batchExcludesDuplicatesInvalidSelectionsAndRevokedMembers() throws Exception {
+        var ids = openedSingleChoiceRound(List.of(student, otherStudent), 60);
+        var target = new AnswerIngress.Round(UUID.fromString(ids[0]), UUID.fromString(ids[1]));
+        var first = new AnswerIngress.Entry(student, UUID.randomUUID(), choice, UUID.randomUUID().toString());
+        var second = new AnswerIngress.Entry(otherStudent, UUID.randomUUID(), choice, UUID.randomUUID().toString());
+        var invalid = new AnswerIngress.Entry(otherStudent, UUID.randomUUID(),
+                new AnswerModels.Submit(List.of("invalid")), UUID.randomUUID().toString());
+        var before = seq(ids[0]);
+        assertThat(batches.write(target, List.of(first, first, second)).accepted()).isEmpty();
+        assertThat(batches.write(target, List.of(first, invalid)).accepted()).containsOnlyKeys(first);
+        jdbc.update("UPDATE membership SET state='KICKED' WHERE room_id=? AND user_id=?", ids[0], otherStudent.userId());
+        assertThat(batches.write(target, List.of(first, second)).accepted()).isEmpty();
+        assertThat(seq(ids[0])).isEqualTo(before + 1);
+    }
 
     @Test
     void rollbackRemovesAnswerReceiptEventAndOutboxWithoutSkippingSequence() throws Exception {
