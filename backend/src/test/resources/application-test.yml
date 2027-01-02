@@ -1,5 +1,9 @@
 spring:
   datasource:
+    # 多个测试上下文会同时保留连接池，给双节点用例和同机运行的服务留出连接。
+    hikari:
+      minimum-idle: 1
+      maximum-pool-size: 8
     url: jdbc:h2:mem:classroom;MODE=MySQL;DB_CLOSE_DELAY=-1
     username: sa
     password: ''
