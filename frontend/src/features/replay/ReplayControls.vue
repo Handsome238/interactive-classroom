@@ -101,11 +101,12 @@ async function toggle() {
 
 <style scoped>
 .controls { display: grid; gap: 8px; margin-bottom: 20px; padding: 16px; border: 1px solid #d8e0dc; border-radius: 12px; background: #fff; }
-.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.row input[type='range'] { flex: 1; }
-.row input[type='text'] { width: 140px; padding: 4px 8px; border: 1px solid #c8d3ce; border-radius: 6px; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.row label { margin: 0; font-size: 13px; color: #4a5a54; }
+.row input[type='range'] { flex: 1; width: auto; padding: 0; border: 0; }
+.row input[type='text'] { width: 140px; padding: 5px 10px; border: 1px solid #c8d3ce; border-radius: 6px; }
 .speed { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #4a5a54; }
-button { padding: 4px 12px; border: 1px solid #c8d3ce; border-radius: 6px; background: #fff; cursor: pointer; }
+button { padding: 5px 14px; border: 1px solid #c8d3ce; border-radius: 6px; background: #fff; color: #192f38; cursor: pointer; }
 button.primary { border-color: #1b6b4a; color: #1b6b4a; }
 button:disabled { opacity: 0.5; cursor: default; }
 .metrics { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: #6b7a74; }

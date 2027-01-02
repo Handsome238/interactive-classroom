@@ -151,7 +151,8 @@ header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-
 .stem { margin: 0 0 16px; font-size: 18px; line-height: 1.6; }
 .legend { color: #6b7a74; font-size: 13px; padding: 0; }
 .options { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
-.option { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #d8e0dc; border-radius: 8px; cursor: pointer; }
+.option { display: flex; align-items: center; gap: 10px; margin: 0; padding: 12px 14px; border: 1px solid #d8e0dc; border-radius: 8px; cursor: pointer; font-weight: 400; }
+.option input { width: auto; padding: 0; margin: 0; flex: 0 0 auto; }
 .option.chosen { border-color: #1b6b4a; background: #f3f8f5; }
 .option.correct { border-color: #1b6b4a; background: #e8f3ee; }
 .option.wrong { border-color: #b3402f; background: #faf0ee; }

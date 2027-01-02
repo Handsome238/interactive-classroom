@@ -11,6 +11,7 @@ h2 { font-size: 1.6rem; margin-bottom: 8px; }
 .muted { color: #53676d; font-size: .9rem; }
 label { display: block; font-weight: 600; margin: 24px 0 8px; }
 input { display: block; width: 100%; border: 1px solid #9caca6; border-radius: 6px; padding: 12px; font: inherit; }
+input[type='checkbox'], input[type='radio'] { width: auto; padding: 0; flex: 0 0 auto; }
 button { background: #246454; color: #fff; border: 1px solid #246454; border-radius: 6px; padding: 11px 20px; font: inherit; cursor: pointer; }
 button:disabled { opacity: .6; cursor: wait; }
 form button { width: 100%; margin-top: 28px; }
