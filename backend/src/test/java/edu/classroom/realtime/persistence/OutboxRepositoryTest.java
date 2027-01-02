@@ -24,6 +24,19 @@ class OutboxRepositoryTest {
     }
 
     @Test
+    void publishesHighWatermarkFirstAndOnlyConfirmsAcknowledgedEvents() {
+        var first = db.addEvent(1, Instant.now().minusSeconds(10));
+        var second = db.addEvent(2, Instant.now().minusSeconds(10));
+        var third = db.addEvent(3, Instant.now().minusSeconds(10));
+        var batch = repository.claimBatch("app-a", 3, 15);
+        assertThat(batch).extracting(event -> event.notification().eventId()).containsExactly(third, second, first);
+        repository.markConfirmed(java.util.List.of(batch.get(0), batch.get(2)));
+        assertThat(db.status(first)).isEqualTo("PUBLISHED");
+        assertThat(db.status(second)).isEqualTo("CLAIMED");
+        assertThat(db.status(third)).isEqualTo("PUBLISHED");
+    }
+
+    @Test
     void concurrentInstancesCannotClaimTheSameLease() throws Exception {
         for (int seq = 1; seq <= 4; seq++) {
             db.addEvent(seq, Instant.now().minusSeconds(10));
@@ -74,6 +87,7 @@ class OutboxRepositoryTest {
         var takeover = repository.claimBatch("app-b", 100, 15).get(0);
         assertThat(takeover.notification().eventId()).isEqualTo(id);
         assertThat(repository.isLeaseActive(original)).isFalse();
+        repository.markConfirmed(java.util.List.of(original));
         assertThat(repository.markPublished(original)).isFalse();
         assertThat(repository.markFailed(original, 1, Instant.now().plusSeconds(1), "BROKER_NACK")).isFalse();
         assertThat(db.status(id)).isEqualTo("CLAIMED");

@@ -71,13 +71,14 @@ public class OutboxPublisher {
         try {
             var events = repository.claimBatch(instanceId, properties.getOutboxBatchSize(), properties.getOutboxLeaseSeconds());
             // 整批先发送，再等待各自 confirm，避免逐条超时耗尽后续记录的租约。
-            var publications = events.stream().filter(repository::isLeaseActive)
+            var confirmed = new java.util.ArrayList<ClaimedEvent>();
+            var publications = events.stream()
                     .map(event -> new PendingPublication(event, send(event))).toList();
             for (var publication : publications) {
                 var event = publication.event();
                 String errorCode = awaitConfirm(publication.result());
                 if (errorCode == null) {
-                    repository.markPublished(event);
+                    confirmed.add(event);
                 } else {
                     int attempts = event.attempts() + 1;
                     repository.markFailed(event, attempts, clock.instant().plusSeconds(backoff.delaySeconds(attempts)), errorCode);
@@ -87,6 +88,7 @@ public class OutboxPublisher {
                     break;
                 }
             }
+            repository.markConfirmed(confirmed);
         } finally {
             metrics.set(repository.metricsSnapshot());
         }

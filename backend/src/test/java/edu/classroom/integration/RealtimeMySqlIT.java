@@ -46,7 +46,7 @@ class RealtimeMySqlIT extends ClassroomIntegrationSupport {
     @Autowired InteractionViews interactions;
     @Autowired ReplaySnapshotService replaySnapshots;
 
-    @Test
+    @org.junit.jupiter.api.RepeatedTest(5)
     void concurrentClaimsLeaseTakeoverFailureAndMetricsUseRealInnoDb() throws Exception {
         OutboxClaimTestData.cleanLegacyRooms(jdbc);
         assertThat(jdbc.queryForObject("SELECT VERSION()", String.class)).startsWith("8.");
