@@ -152,8 +152,15 @@ H 确认两台应用实例、Redis、RabbitMQ 和 MySQL 正常后运行正式压
 node tools/load-driver.mjs --students 200 --rounds 100
 if ($LASTEXITCODE -ne 0) { throw '请先检查本轮失败记录' }
 $report = Get-ChildItem artifacts/load/*-answers.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$sessions = Get-ChildItem artifacts/load/*-sessions.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 node tools/reconcile.mjs --receipts $report.FullName
+if ($LASTEXITCODE -ne 0) { throw '对账失败' }
+$audit = Get-ChildItem artifacts/reconcile/*.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+node tools/check-load-report.mjs $report.FullName $sessions.FullName $audit.FullName
+if ($LASTEXITCODE -ne 0) { throw '正式压测未通过' }
 ```
+
+以上命令适用于同一时间只运行一场测试。多场同时运行时，请按课堂 ID 指定三份文件。校验器会核对课堂 ID，重新计算每轮的发起跨度和绘制 P99，并拒绝跳过对账的报告。示例见[双实例复测](test-reports/cluster-retest.md)。
 
 报告中的 `batches`、`answers`、`hands` 和 `receipts` 是本次测试的原始记录。正式验收要核实 100 个批次、20,000 个唯一答案、100 份举手记录、零缺失和 P99 目标。出现 `error` 时保留部分样本并排查失败步骤。每次对账前先停止该课堂写入，等待 Outbox 追平。
 

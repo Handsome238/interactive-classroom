@@ -8,7 +8,7 @@
 
 [47 项接口](docs/module-handoffs.md)均已实现。教师可建题、开课、发题、查看实时统计和组织二测。学生可答题、举手、连麦、发送文字消息，离开后可在首页打开课堂回放。
 
-[功能联调记录](docs/test-reports/a-integration-2026-12-31.md)列出 A 到 G 的验证结果，含统计缓存、历史恢复、语音直连与中继、二测和回放。H 继续负责完整环境下的 200 人压测、故障恢复、备份恢复与系统验收。运行步骤见[测试说明](docs/testing.md)。
+[功能联调记录](docs/test-reports/a-integration-2026-12-31.md)覆盖答题、统计、语音、二测和回放。[H 的系统验收报告](docs/test-reports/h-system-acceptance.md)记录节点切换、故障恢复和备份还原。[双实例复测](docs/test-reports/cluster-retest.md)记录 Docker Compose 双实例 200 人 × 100 轮正式压测达标结果（20,000 份作答 P99 = 664.4 ms、100 次举手 P99 = 166.5 ms、0 掉线、9/9 对账全过）、演示截图及跨网听音记录表。
 
 ## 本地运行
 
@@ -25,6 +25,8 @@ docker compose ps
 ```
 
 访问 **https://localhost:8443**，首次需在浏览器确认本机自签名证书。预置账号为 `teacher01`、`student01`，密码分别查看本地 `.env` 的 `SEED_TEACHER_PASSWORD`、`SEED_STUDENT_PASSWORD`。初始化脚本保留已有配置，不重置已有账号的密码。
+
+两个后端实例各自的 Java 堆上限默认为 768 MB，MySQL 默认配置 384 MB InnoDB 缓冲池与 256 MB 重做日志（保持 `innodb_flush_log_at_trx_commit=1` 与 `sync_binlog=1` 完整持久性）。需要调整 JVM 内存时，在本机 `.env` 设置 `CLASSROOM_JAVA_OPTIONS=-Xmx1024m` 等参数，然后用 `docker compose up -d` 重新创建实例。Docker 还需要为数据库、消息队列和堆外内存保留空间。
 
 常用维护命令：
 

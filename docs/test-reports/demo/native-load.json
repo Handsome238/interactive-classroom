@@ -1,0 +1,87 @@
+{
+  "roomId": "8f5b537a-e187-43f1-9981-c1e4738a0c9d",
+  "students": 200,
+  "rounds": 100,
+  "disconnects": 0,
+  "pongs": 7400,
+  "maxSpreadMs": 13.231999999999971,
+  "answer": {
+    "count": 20000,
+    "p50": 401.3006999999998,
+    "p95": 639.3292000000074,
+    "p99": 858.4369999999981,
+    "max": 1235.6896000000006,
+    "errors": 0,
+    "replays": 0,
+    "errorRate": 0
+  },
+  "hand": {
+    "count": 100,
+    "p50": 75.84750000000349,
+    "p95": 161.6756999999925,
+    "p99": 240.53940000000148,
+    "max": 303.0545999999995,
+    "errors": 0,
+    "replays": 0,
+    "errorRate": 0
+  },
+  "headSeq": 20702,
+  "eventCount": 20702,
+  "checks": [
+    {
+      "id": "C5",
+      "title": "回放清单 headSeq 与实时快照一致",
+      "status": "PASS",
+      "detail": "headSeq=20702"
+    },
+    {
+      "id": "C2",
+      "title": "事件序号单调、无重复、扫描到上界",
+      "status": "PASS",
+      "detail": "20702 条，scannedThroughSeq=20702"
+    },
+    {
+      "id": "C3",
+      "title": "API 事件数与数据库逐条一致",
+      "status": "PASS",
+      "detail": "db=20702 api=20702 maxSeq=20702"
+    },
+    {
+      "id": "C1",
+      "title": "writer.last_seq = 快照 throughSeq = 数据库最大序号",
+      "status": "PASS",
+      "detail": "20702"
+    },
+    {
+      "id": "C4",
+      "title": "outbox 已全部发布",
+      "status": "PASS",
+      "detail": "pending=0"
+    },
+    {
+      "id": "C6",
+      "title": "学生视角不含他人私有事件且游标到上界",
+      "status": "PASS",
+      "detail": "可见 305/20702 条，scannedThroughSeq=20702"
+    },
+    {
+      "id": "C7a",
+      "title": "教师明细与作答事件",
+      "status": "PASS",
+      "detail": "预期 20000，实际 20000，缺失 0，多出 0，重复 0，不一致 0"
+    },
+    {
+      "id": "C7b",
+      "title": "教师明细与数据库",
+      "status": "PASS",
+      "detail": "预期 20000，实际 20000，缺失 0，多出 0，重复 0，不一致 0"
+    },
+    {
+      "id": "C7",
+      "title": "成功回执与数据库",
+      "status": "PASS",
+      "detail": "预期 20000，实际 20000，缺失 0，多出 0，重复 0，不一致 0"
+    }
+  ],
+  "passed": true
+}
